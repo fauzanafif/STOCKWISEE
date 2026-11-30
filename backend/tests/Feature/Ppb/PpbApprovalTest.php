@@ -22,7 +22,7 @@ class PpbApprovalTest extends TestCase
 
     private function ppb(string $no, string $date, int $seq = 0): Ppb
     {
-        return Ppb::create(['accurate_reqid' => crc32($no), 'accurate_seq' => $seq, 'no_ppb' => $no, 'tgl_ppb' => $date, 'kode_barang' => 'OFN.0001',
+        return Ppb::create(['accurate_reqid' => crc32($no) % 2_000_000_000 /* Accurate (Firebird) INTEGER range */, 'accurate_seq' => $seq, 'no_ppb' => $no, 'tgl_ppb' => $date, 'kode_barang' => 'OFN.0001',
             'deskripsi_barang' => "BARANG {$seq}", 'kuantitas' => 1, 'satuan' => 'PCS', 'status' => 'OPEN', 'qty_dipesan' => 0, 'qty_diterima' => 0, 'peminta' => 'BUDI']);
     }
 
@@ -63,7 +63,7 @@ class PpbApprovalTest extends TestCase
         // approved -> straight into the PO table: one "Menunggu PO" entry with both lines
         $po = PurchaseOrder::sole();
         $this->assertSame(['MENUNGGU_PO', null, 'PPB/NA/26/X/050'], [$po->status, $po->vendor_id, $po->from_ppb_approval]);
-        $this->assertMatchesRegularExpression('#^PO/PPB/\d{2}/[IVX]+/001$#', $po->number);
+        $this->assertMatchesRegularExpression('#^PO/PPB/[IVX]+/\d{2}/001$#', $po->number);
         $list = $this->getJson('/api/purchase-orders')->assertOk()->json('data');
         $this->assertSame([[$po->number, 'PPB/NA/26/X/050', 'MENUNGGU_PO'], [$po->number, 'PPB/NA/26/X/050', 'MENUNGGU_PO']],
             array_map(fn ($r) => [$r['po_number'], $r['ppb_no'], $r['status']], $list));

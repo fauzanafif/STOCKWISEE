@@ -18,6 +18,7 @@ import { Select } from '@/components/ui/select'
 import { useInfiniteRows } from '@/components/InfiniteRows'
 import { useRemembered } from '@/lib/listMemory'
 import { FilterBar } from '@/components/FilterBar'
+import { usePrices } from '@/auth/prices'
 
 function fmtDate(v: string | null | undefined) {
   return v ? new Date(v).toLocaleDateString('en-GB') : '—'
@@ -28,6 +29,13 @@ function fmtMoney(v: number | null) {
 }
 
 const ALWAYS_VISIBLE = ['no_ri']
+
+/** The PO's number, a link for who may open it. */
+function PoLink({ id, no }: { id: number; no: string | null | undefined }) {
+  const { hasPermission } = useAuth()
+  if (!hasPermission('po.view')) return <span className="text-[13px]">{no ?? '—'}</span>
+  return <Link to={`/purchase-orders/${id}`} onClick={(e) => e.stopPropagation()} className="text-[13px] text-primary hover:underline">{no ?? '—'}</Link>
+}
 /** Jenis RI (middle segment of the RI number) — a small, stable Accurate enum, not evolving master data like vendor/divisi. */
 const JENIS_RI = ['NA', 'ATK', 'NV']
 
@@ -36,7 +44,7 @@ const JENIS_RI = ['NA', 'ATK', 'NV']
  * dipasangkan dengan tanggalnya masing-masing — tabel tetap ringkas (13 kolom,
  * bukan 17) tanpa kehilangan satu pun data yang sebelumnya ada.
  */
-const columns: Column<Ri>[] = [
+const allColumns: Column<Ri>[] = [
   {
     key: 'no_ri',
     header: 'Receipt No',
@@ -82,11 +90,7 @@ const columns: Column<Ri>[] = [
     header: 'PO',
     cell: (r) => (
       <DocCell date={fmtDate(r.source_po?.date)}>
-        {r.source_po ? (
-          <Link to={`/purchase-orders/${r.source_po.purchase_order_id}`} onClick={(e) => e.stopPropagation()} className="text-[13px] text-primary hover:underline">
-            {r.source_po.number ?? '—'}
-          </Link>
-        ) : (
+        {r.source_po ? <PoLink id={r.source_po.purchase_order_id} no={r.source_po.number} /> : (
           <span className="text-muted-foreground">—</span>
         )}
       </DocCell>
@@ -111,6 +115,9 @@ const columns: Column<Ri>[] = [
 export function RiListPage() {
   const navigate = useNavigate()
   const { hasPermission } = useAuth()
+  // the warehouse sees no prices, and no PO page
+  const { purchase } = usePrices()
+  const columns = purchase ? allColumns : allColumns.filter((c) => c.key !== 'harga')
   const [formOpen, setFormOpen] = useState(false)
   // ?search=<no. dokumen> — opened from a document link elsewhere (DocLink)
   const [params] = useSearchParams()

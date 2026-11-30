@@ -24,9 +24,6 @@ class CleanupDummyTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-        if (DB::getDriverName() !== 'mysql') {
-            $this->markTestSkipped('needs MySQL (information_schema)');
-        }
     }
 
     public function test_the_dry_run_deletes_nothing_and_execute_deletes_only_the_sample_set(): void
@@ -50,7 +47,7 @@ class CleanupDummyTest extends TestCase
     {
         $vendor = Vendor::create(['name' => 'Demo vendor', 'is_active' => true, 'source' => 'demo']);
         // a real PO (not numbered 9xx) of a demo vendor: purchase_orders.vendor_id cascades, so deleting the vendor would delete it
-        DB::table('purchase_orders')->insert(['number' => 'PO/PPB/26/XI/050', 'vendor_id' => $vendor->id, 'status' => 'DRAFT', 'created_at' => now(), 'updated_at' => now()]);
+        DB::table('purchase_orders')->insert(['number' => 'PO/PPB/26/XI/050', 'vendor_id' => $vendor->id, 'status' => 'DRAFT', 'date' => now()->toDateString(), 'created_at' => now(), 'updated_at' => now()]);
 
         $this->artisan('stockwise:cleanup-dummy --execute')->assertFailed();
         $this->assertDatabaseHas('vendors', ['id' => $vendor->id]);

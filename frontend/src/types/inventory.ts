@@ -63,6 +63,8 @@ export interface Item {
   blueprint_3d_ref?: string | null
   alias_name?: string
   aliases?: string[]
+  /** its other names: technical, vendor, warehouse */
+  names?: ItemName[]
   safety_stock?: number | null
   min_pr?: number | null
   analysis?: ItemAnalysis | null
@@ -146,3 +148,6 @@ export interface CategoryNode {
   path: string
   children: CategoryNode[]
 }
+
+/** One more name an item goes by. */
+export interface ItemName { id: number; kind: 'TEKNIS' | 'VENDOR' | 'GUDANG'; name: string; vendor_id: number | null; vendor: string | null }

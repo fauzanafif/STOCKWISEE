@@ -21,7 +21,8 @@ class UserManagementTest extends TestCase
 
     private function makeUser(string $role, array $attrs = []): User
     {
-        $u = User::factory()->create($attrs + ['is_active' => true]);
+        // a fixed name: a random Indonesian one (APP_FAKER_LOCALE=id_ID) can be "Budi …" and turn up in the searches below
+        $u = User::factory()->create($attrs + ['is_active' => true, 'name' => 'Penguji '.ucfirst($role)]);
         $u->roles()->attach(Role::where('slug', $role)->firstOrFail());
 
         return $u;
@@ -169,11 +170,20 @@ class UserManagementTest extends TestCase
 
         $row = collect(Schema::getColumns($table))
             ->reject(fn ($c) => $c['nullable'] || $c['auto_increment'] || $c['default'] !== null)
-            ->mapWithKeys(fn ($c) => [$c['name'] => str_contains($c['type_name'], 'int') ? 1 : 'x'])
+            // a value of the column's type (PostgreSQL checks types strictly)
+            ->mapWithKeys(fn ($c) => [$c['name'] => match (true) {
+                (bool) preg_match('/int|numeric|decimal|double|float|real/i', $c['type_name']) => 1,
+                (bool) preg_match('/bool/i', $c['type_name']) => true,
+                (bool) preg_match('/date|time/i', $c['type_name']) => now()->toDateTimeString(),
+                default => 'x',
+            }])
             ->all();
-        DB::statement('PRAGMA foreign_keys = OFF');
+        // the row only has to point at the user: its other foreign keys are switched off while it is put in
+        $off = ['pgsql' => ['SET session_replication_role = replica', 'SET session_replication_role = DEFAULT'],
+            'sqlite' => ['PRAGMA foreign_keys = OFF', 'PRAGMA foreign_keys = ON'], 'mysql' => ['SET FOREIGN_KEY_CHECKS = 0', 'SET FOREIGN_KEY_CHECKS = 1']][DB::getDriverName()];
+        DB::statement($off[0]);
         DB::table($table)->insert($row + ['created_by' => $target->id]);
-        DB::statement('PRAGMA foreign_keys = ON');
+        DB::statement($off[1]);
 
         $this->deleteJson("/api/users/{$target->id}")->assertStatus(409);
         $this->assertNotNull(User::find($target->id));

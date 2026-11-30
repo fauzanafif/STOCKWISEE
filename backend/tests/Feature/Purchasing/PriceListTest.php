@@ -222,6 +222,7 @@ class PriceListTest extends TestCase
 
     public function test_the_purchase_request_flow_reads_the_prices_and_a_po_keeps_its_own_price(): void
     {
+        config(['stockwise.po_requires_pi' => false]); // the older quotation flow: its price comes from the quotation
         // an approved Purchase Request line, as in the Price Quotation flow
         $this->actingAsRole('super_admin');
         $item = $this->item('BRG.5');

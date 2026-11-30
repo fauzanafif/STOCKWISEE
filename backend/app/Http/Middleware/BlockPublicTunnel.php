@@ -12,8 +12,7 @@ use Symfony\Component\HttpFoundation\Response;
  * Public visitors only arrive through the Cloudflare Tunnel, and Cloudflare stamps
  * every such request with CF-Ray / CF-Connecting-IP. While the flag file
  * storage/framework/public-access-off exists, those requests get a 503 page; LAN
- * PCs (http://192.168.2.41:8001) and the local Sync Agent never carry these headers
- * and are untouched.
+ * PCs (http://10.10.20.14:8001) never carry these headers and are untouched.
  *
  *   off:  php artisan stockwise:public off   (or create the flag file)
  *   on:   php artisan stockwise:public on    (or delete it)
@@ -22,7 +21,8 @@ class BlockPublicTunnel
 {
     public static function flagPath(): string
     {
-        return storage_path('framework/public-access-off');
+        // configurable so the test suite never reads this PC's live switch
+        return config('stockwise.public_access_flag') ?: storage_path('framework/public-access-off');
     }
 
     public function handle(Request $request, Closure $next): Response

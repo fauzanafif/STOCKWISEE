@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import { AlertTriangle } from 'lucide-react'
-import { AVAILABILITY, BOM_STATUS, MO_STATUS, fmtQty, useMrpItems, type BomStatus, type MoStatus, type MrpItem } from '@/features/mrp/api'
+import { AVAILABILITY, BOM_STATUS, MO_STATUS, fmtQty, useBoms, useMrpItems, type Bom, type BomStatus, type MoStatus, type MrpItem } from '@/features/mrp/api'
 import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
 import { cn } from '@/lib/utils'
@@ -43,12 +43,10 @@ export function Warn({ children, tone = 'warn' }: { children: ReactNode; tone?: 
 }
 
 /** Stock items with a Base UOM (no services), searched by code or name. */
-export function MrpItemPicker({ onPick, placeholder = 'Search item code or name (min 2 letters)…', exclude = [], onlyWithBom = false }: {
+export function MrpItemPicker({ onPick, placeholder = 'Search code, name, size or alias (min 2 letters)…', exclude = [] }: {
   onPick: (item: MrpItem) => void
   placeholder?: string
   exclude?: number[]
-  /** products only: those with an active BoM */
-  onlyWithBom?: boolean
 }) {
   const [q, setQ] = useState('')
   const { data, isFetching } = useMrpItems(q)
@@ -59,24 +57,49 @@ export function MrpItemPicker({ onPick, placeholder = 'Search item code or name 
     <div className="relative">
       <Input placeholder={placeholder} value={q} onChange={(e) => setQ(e.target.value)} />
       {open && (
-        <ul className="absolute z-20 mt-1 max-h-64 w-full overflow-auto rounded-md border bg-card shadow-md">
+        <ul className="absolute z-20 mt-1 max-h-96 w-full overflow-auto rounded-md border bg-card shadow-md">
           {isFetching && rows.length === 0 && <li className="px-3 py-2 text-sm text-muted-foreground">Searching…</li>}
           {!isFetching && rows.length === 0 && <li className="px-3 py-2 text-sm text-muted-foreground">No results.</li>}
           {rows.map((it) => {
-            const blocked = onlyWithBom && !it.active_bom_id
             return (
               <li key={it.id}>
-                <button type="button" disabled={blocked}
-                  className="block w-full px-3 py-2 text-left text-sm hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
+                <button type="button" className="block w-full px-3 py-2 text-left text-sm hover:bg-muted"
                   onClick={() => { onPick(it); setQ('') }}>
                   <span className="text-[13px] text-muted-foreground">{it.code}</span> {it.description}
                   <span className="ml-2 text-xs text-muted-foreground">
-                    {it.unit} · available {it.stock_known ? fmtQty(it.available, 2) : '?'}{blocked ? ' · no active BoM' : ''}
+                    {it.unit} · available {it.stock_known ? fmtQty(it.available, 2) : '?'}{it.location ? ` · ${it.location}` : ''}{it.active_bom_id ? ' · BoM' : ''}
                   </span>
                 </button>
               </li>
             )
           })}
+        </ul>
+      )}
+    </div>
+  )
+}
+
+/** An active BoM, searched by its code, product code or product name; the list opens on focus. */
+export function BomPicker({ onPick }: { onPick: (bom: Bom) => void }) {
+  const [q, setQ] = useState('')
+  const [open, setOpen] = useState(false)
+  const { data, isFetching } = useBoms({ status: 'ACTIVE', search: q.trim() || undefined })
+  const rows = data?.data ?? []
+
+  return (
+    <div className="relative" onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOpen(false) }}>
+      <Input placeholder="Select a BoM: code or product…" aria-label="BoM" value={q} onFocus={() => setOpen(true)} onChange={(e) => { setQ(e.target.value); setOpen(true) }} />
+      {open && (
+        <ul className="absolute z-20 mt-1 max-h-96 w-full overflow-auto rounded-md border bg-card shadow-md">
+          {rows.length === 0 && <li className="px-3 py-2 text-sm text-muted-foreground">{isFetching ? 'Loading…' : 'No active BoM.'}</li>}
+          {rows.map((b) => (
+            <li key={b.id}>
+              <button type="button" className="block w-full px-3 py-2 text-left text-sm hover:bg-muted" onClick={() => { onPick(b); setOpen(false) }}>
+                <span className="block">{b.product_name}</span>
+                <span className="block text-xs text-muted-foreground">{b.code} rev {b.revision} · {b.product_code} · makes {Number(b.output_qty ?? 1).toLocaleString('id-ID')} {b.base_unit} · {b.lines_count} components</span>
+              </button>
+            </li>
+          ))}
         </ul>
       )}
     </div>

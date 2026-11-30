@@ -6,6 +6,7 @@ import { apiErrorMessage } from '@/lib/api'
 import { trackedTokens, usePublicRequestForm, usePublicRequestLogin, useSubmitPublicRequest, type PublicRequester } from '@/features/itemRequests/api'
 import { FormExtraFields } from '@/components/itemRequests/FormExtraFields'
 import { RequestLinesEditor, emptyLine, filledLines, linesError, toPayloadLines, type DraftLine } from '@/components/itemRequests/RequestLinesEditor'
+import { PublicSoForm } from '@/components/sales/PublicSoForm'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -168,11 +169,19 @@ export function PublicItemRequestPage() {
     )
   }
   const me = signed.profile
+  // a Sales Order link: the customer and the items, sent as a Sales Order
+  if (f.type === 'SO' && form.data.so_retired) {
+    return <PublicShell label={form.data.label} title={f.label}><p className="py-6 text-sm text-muted-foreground">This Sales Order form is no longer used. Sales Orders are now made from Sales Quotations approved by the Director; customers receive a Quotation Link.</p></PublicShell>
+  }
+  if (f.type === 'SO') {
+    return <PublicShell label={form.data.label} title={f.label}><PublicSoForm token={token} session={signed.session} me={me} onSignOut={() => signOut()} onExpired={() => signOut('Session expired. Sign in again.')} /></PublicShell>
+  }
 
   const send = () => {
     setErr(null)
     const lineErr = linesError(lines)
     if (lineErr) return invalidTo(setErr, lineErr)
+    if (!neededDate) return invalidTo(setErr, 'Fill in when the items are needed (Needed by).')
     submit.mutate({
       session: signed.session, requester_contact: contact.trim() || null, divisi: divisi.trim() || null,
       form_detail: f.detail_label ? detail.trim() || null : null,
@@ -214,8 +223,8 @@ export function PublicItemRequestPage() {
             <Input id="rq-divisi" value={divisi} maxLength={100} onChange={(e) => setDivisi(e.target.value)} placeholder="e.g. Maintenance" />
           </div>
           <div className="space-y-1.5">
-            <Label htmlFor="rq-date">Needed by</Label>
-            <Input id="rq-date" type="date" value={neededDate} onChange={(e) => setNeededDate(e.target.value)} />
+            <Label htmlFor="rq-date">Needed by *</Label>
+            <Input id="rq-date" type="date" required value={neededDate} onChange={(e) => setNeededDate(e.target.value)} />
           </div>
           <div className="sm:col-span-2">
             <FormExtraFields form={f} detail={detail} onDetail={setDetail} />

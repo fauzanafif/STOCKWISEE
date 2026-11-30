@@ -7,7 +7,9 @@ import { cn } from '@/lib/utils'
  * that number, so every line of the document shows):
  *   RI/NV/26/IX/039 → RI · NA/26/IX/054, ATK/… → NPBG · PPB/NA/… → PPB · BL/D/… → PO
  */
-const DOC_PATTERN = /\b(RI\/[A-Z]+\/\d{2}\/[IVX]+\/\d{3}|PPB\/[A-Z]+\/\d{2}\/[IVX]+\/\d{3}|BL\/[A-Z]+\/\d{2}\/[IVX]+\/\d{3}|(?:NA|ATK)\/\d{2}\/[IVX]+\/\d{3})\b/g
+// a month and year either way round: RI/MANUAL/26/XI/001 (before 2026-11-27) or RI/MANUAL/XI/26/001
+const MY = '(?:\\d{2}\\/[IVX]+|[IVX]+\\/\\d{2})'
+const DOC_PATTERN = new RegExp(`\\b(RI\\/[A-Z]+\\/${MY}\\/\\d{3}|PPB\\/[A-Z]+\\/${MY}\\/\\d{3}|BL\\/[A-Z]+\\/${MY}\\/\\d{3}|(?:NA|ATK)\\/${MY}\\/\\d{3})\\b`, 'g')
 
 export function docHref(no: string): string | null {
   const n = no.trim().toUpperCase()

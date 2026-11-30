@@ -120,7 +120,8 @@ class StockOpnameWorkflowController extends Controller
         // accuracy: of the counted lines of finished documents, how many matched the book quantity
         $finished = [...StockOpname::statusesFor('POSTED'), ...StockOpname::statusesFor('DONE')];
         $accuracy = $lineQuery()->whereIn('so.status', $finished)->whereNotNull('stock_opname_items.physical_qty')
-            ->selectRaw('substr(so.scheduled_date, 1, 7) as ym, count(*) as counted, sum(case when abs(stock_opname_items.difference) < 0.005 then 1 else 0 end) as matched')
+            // the date read as text first: PostgreSQL has no substr() of a date (MySQL / SQLite convert it themselves)
+            ->selectRaw('substr(CAST(so.scheduled_date AS CHAR(10)), 1, 7) as ym, count(*) as counted, sum(case when abs(stock_opname_items.difference) < 0.005 then 1 else 0 end) as matched')
             ->groupBy('ym')->orderBy('ym')->get()->take(-12)->values()
             ->map(fn ($r) => ['month' => $r->ym, 'counted' => (int) $r->counted, 'matched' => (int) $r->matched,
                 'accuracy' => $r->counted ? round($r->matched / $r->counted * 100, 1) : null]);
@@ -135,7 +136,7 @@ class StockOpnameWorkflowController extends Controller
 
         $top = $see ? $lineQuery()->whereNotNull('stock_opname_items.physical_qty')->whereRaw('abs(stock_opname_items.difference) >= 0.005')
             ->join('items as it', 'it.id', '=', 'stock_opname_items.item_id')
-            ->orderByRaw('abs(stock_opname_items.difference) desc')->limit(10)
+            ->orderByRaw('abs(stock_opname_items.difference) desc')->orderBy('stock_opname_items.id')->limit(10)
             ->get(['stock_opname_items.id', 'stock_opname_items.system_qty', 'stock_opname_items.physical_qty', 'stock_opname_items.difference',
                 'stock_opname_items.review_status', 'so.id as opname_id', 'so.number', 'so.status', 'it.code', 'it.description'])
             ->map(fn ($r) => ['line_id' => $r->id, 'opname_id' => $r->opname_id, 'number' => $r->number, 'flow_status' => StockOpname::LEGACY[$r->status] ?? $r->status,
@@ -180,7 +181,7 @@ class StockOpnameWorkflowController extends Controller
         $request->whenFilled('warehouse_id', fn ($v) => $q->where('warehouse_id', $v));
         $request->whenFilled('date_from', fn ($v) => $q->whereDate('approved_at', '>=', $v));
         $request->whenFilled('date_to', fn ($v) => $q->whereDate('approved_at', '<=', $v));
-        $request->whenFilled('search', fn ($v) => $q->whereHas('item', fn ($i) => $i->where('code', 'like', '%'.trim((string) $v).'%')->orWhere('description', 'like', '%'.trim((string) $v).'%')));
+        $request->whenFilled('search', fn ($v) => $q->whereHas('item', fn ($i) => $i->named((string) $v)));
         $page = $q->paginate(min((int) $request->integer('per_page', 50), 200))->withQueryString();
 
         return response()->json([

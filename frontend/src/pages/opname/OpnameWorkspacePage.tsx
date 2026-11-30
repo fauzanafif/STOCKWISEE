@@ -1,3 +1,4 @@
+import { matchesWords } from '@/lib/search'
 import { useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { AlertTriangle, CheckCircle2, ChevronRight, History, Info, Loader2, Lock, Printer, ScanLine, Search, Trash2 } from 'lucide-react'
@@ -9,6 +10,7 @@ import { FLOW, FLOW_STEPS, FlowBadge } from '@/features/opname/status'
 import { api, apiErrorMessage } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { useInfiniteSlice } from '@/components/InfiniteRows'
+import { Chatter } from '@/components/documents/Chatter'
 import { ExportBar } from '@/components/export/ExportBar'
 import { ItemPicker } from '@/components/ItemPicker'
 import { Badge } from '@/components/ui/badge'
@@ -293,7 +295,7 @@ export function OpnameWorkspacePage({ o }: { o: FlowOpname }) {
       if (filter === 'variance' && !hasVar(l)) return false
       if (filter === 'recount' && l.review_status !== 'RECOUNT') return false
       if (filter === 'excluded' && l.review_status !== 'REJECTED') return false
-      return !s || (l.item_code ?? '').toLowerCase().includes(s) || (l.description ?? '').toLowerCase().includes(s) || (l.location ?? '').toLowerCase().includes(s)
+      return matchesWords(`${l.item_code ?? ''} ${l.description ?? ''} ${l.location ?? ''}`, s)
     })
   }, [o.lines, filter, search])
   const { rows, footer } = useInfiniteSlice(lines, PAGE, `${filter}|${search}`)
@@ -504,6 +506,9 @@ export function OpnameWorkspacePage({ o }: { o: FlowOpname }) {
 
       {tab === 'adjustments' && see && <AdjustmentsTab o={o} />}
       {tab === 'history' && <HistoryTab o={o} />}
+
+      {/* notes everybody on this count can read and write */}
+      <Chatter type="stock_opname" id={o.id} />
 
       {/* ---- the confirmations / questions of each step */}
       {ask === 'confirm' && <AskModal title="Confirm this order?" description={`${sm.lines} items will be fixed for counting. Items can no longer be added or removed.`} label="Note (optional)" confirm="Confirm" busy={a.confirm.isPending} onClose={() => setAsk(null)} onConfirm={() => run(a.confirm.mutateAsync())} />}

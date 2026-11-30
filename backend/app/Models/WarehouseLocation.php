@@ -7,11 +7,11 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class WarehouseLocation extends Model
 {
-    protected $fillable = ['warehouse_id', 'code', 'description', 'is_active'];
+    protected $fillable = ['warehouse_id', 'code', 'parts', 'description', 'capacity', 'capacity_unit', 'is_active'];
 
     protected function casts(): array
     {
-        return ['is_active' => 'boolean'];
+        return ['is_active' => 'boolean', 'parts' => 'array'];
     }
 
     public function warehouse(): BelongsTo

@@ -7,6 +7,7 @@ use App\Models\ItemRequestApproval;
 use App\Models\PpbDraft;
 use App\Models\User;
 use App\Services\Notifications\NotificationDispatcher;
+use App\Support\RequestOrigin;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -117,6 +118,21 @@ class ItemRequestApprovalService
     }
 
     /**
+     * The goods of an approved Sales Order, verified: no second approval. The system gives from stock (Delivery Order)
+     * and buys the rest, as after the Direktur's approval.
+     *
+     * @param  array{number:string}  $origin
+     */
+    public function approvedBySale(ItemRequest $request, User $admin, array $origin): void
+    {
+        $this->log($request, 'ADMIN', 'VALIDASI', $admin);
+        $this->log($request, 'DIREKTUR', 'APPROVE', null, "Sudah disetujui lewat {$origin['number']}");
+        $request->update(['status' => 'DISIAPKAN']);
+        app(ItemRequestFulfillmentService::class)->allocate($request);
+        $this->notifyStage($request->refresh(), $admin->id, false);
+    }
+
+    /**
      * APPROVE (optionally changing line quantities) moves the request one step on; RETURN sends it
      * back to admin gudang to fix (with a reason); REJECT (with a reason) ends it.
      *
@@ -220,7 +236,8 @@ class ItemRequestApprovalService
     private function notifyStage(ItemRequest $request, ?int $actorId, bool $tellRequester = true): void
     {
         $link = "/approvals?focus={$request->id}";
-        $what = "{$request->number} dari {$request->requester_name}";
+        $sale = RequestOrigin::isSale($request) ? RequestOrigin::of($request) : null;
+        $what = $sale ? "{$request->number} ({$sale['number']} · {$sale['customer']})" : "{$request->number} dari {$request->requester_name}";
         match ($request->status) {
             'APPROVAL_MANAGER' => [
                 NotificationDispatcher::toPermission('item_request.approve_manager', 'request', 'info', 'Persetujuan Manajer dibutuhkan', "{$what} menunggu persetujuan Anda.", $link, $actorId),
@@ -228,12 +245,12 @@ class ItemRequestApprovalService
                 NotificationDispatcher::toPermission('item_request.approve_director', 'request', 'info', 'Request masuk (menunggu Manajer)', "{$what} menunggu Manajer. Anda bisa langsung approve (bypass).", $link, $actorId),
             ],
             'APPROVAL_DIREKTUR' => NotificationDispatcher::toPermission('item_request.approve_director', 'request', 'info', 'Persetujuan Direktur dibutuhkan', "{$what} sudah disetujui Manajer, menunggu persetujuan Anda.", $link, $actorId),
-            'DISIAPKAN' => NotificationDispatcher::toPermission(self::HANDOVER_PERMISSION, 'request', 'info', 'Siapkan barang', "{$what} sudah disetujui. Tentukan jumlah yang diserahkan dari stok.", "/item-requests/{$request->id}", $actorId),
-            'SIAP_DISERAHKAN' => NotificationDispatcher::toPermission(self::HANDOVER_PERMISSION, 'request', 'info', 'Barang siap diserahkan', "{$what} sudah disetujui, NPBG dibuat dari stok. Lakukan serah terima.", "/item-requests/{$request->id}", $actorId),
+            'DISIAPKAN' => NotificationDispatcher::toPermission(self::HANDOVER_PERMISSION, 'request', 'info', $sale ? 'Siapkan pengiriman' : 'Siapkan barang', $sale ? "{$what} sudah disetujui. Siapkan barangnya untuk dikirim ke pelanggan." : "{$what} sudah disetujui. Tentukan jumlah yang diserahkan dari stok.", "/item-requests/{$request->id}", $actorId),
+            'SIAP_DISERAHKAN' => NotificationDispatcher::toPermission(self::HANDOVER_PERMISSION, 'request', 'info', $sale ? 'Barang siap dikirim' : 'Barang siap diserahkan', "{$what} sudah disetujui, NPBG dibuat dari stok. ".($sale ? 'Kirim ke pelanggan.' : 'Lakukan serah terima.'), "/item-requests/{$request->id}", $actorId),
             default => null,
         };
         if ($tellRequester) {
-            NotificationDispatcher::toUser($request->requester_id, 'request', 'info', "Request {$request->number}: ".self::label($request->status),
+            NotificationDispatcher::toUser($request->requester_id, 'request', 'info', "Request {$request->number}: ".RequestOrigin::worded($request, self::label($request->status)),
                 'Status permintaan Anda diperbarui.', "/item-requests/{$request->id}");
         }
     }
@@ -277,12 +294,14 @@ class ItemRequestApprovalService
             'by' => $valid?->user_name ?? $request->processor?->name, 'note' => $request->status === 'PERLU_PERBAIKAN' ? $last('MANAGER', 'RETURN')?->note ?? $last('DIREKTUR', 'RETURN')?->note : null];
 
         // Gudang prepares and hands over in one step
-        $handLabel = 'Siapkan & serah terima gudang'.($given > 0 && $given + 0.0001 < $approved ? " (sebagian {$num($given)} dari {$num($approved)})" : '');
+        $handLabel = RequestOrigin::worded($request, 'Siapkan & serah terima gudang').($given > 0 && $given + 0.0001 < $approved ? " (sebagian {$num($given)} dari {$num($approved)})" : '');
         if ($legacy) {
             $onlyPpb = $lines->isNotEmpty() && $lines->every(fn ($l) => in_array($l->decision, ['PPB', 'TOLAK'], true)) && $lines->contains(fn ($l) => $l->decision === 'PPB');
             $steps[] = ['key' => 'SELESAI', 'label' => $onlyPpb ? 'Diteruskan ke pembelian (PPB)' : 'Selesai', 'at' => $iso($request->processed_at), 'by' => null, 'note' => null];
         } elseif ($hasNpbg) {
-            foreach (['MANAGER' => 'Persetujuan Manajer', 'DIREKTUR' => 'Persetujuan Direktur'] as $stage => $label) {
+            // a Sales Order was approved by both already
+            $sale = RequestOrigin::isSale($request) && ! $last('MANAGER') && ! in_array($request->status, ['APPROVAL_MANAGER', 'APPROVAL_DIREKTUR'], true);
+            foreach ($sale ? ['DIREKTUR' => 'Disetujui lewat Sales Order'] : ['MANAGER' => 'Persetujuan Manajer', 'DIREKTUR' => 'Persetujuan Direktur'] as $stage => $label) {
                 $log = $last($stage);
                 $auto = $stage === 'MANAGER' && $log?->action === 'APPROVE' && str_starts_with((string) $log->note, 'Disetujui otomatis');
                 $steps[] = ['key' => $stage, 'label' => $auto ? 'Persetujuan Manajer (otomatis, bypass Direktur)' : $label, 'at' => $iso($log?->created_at),

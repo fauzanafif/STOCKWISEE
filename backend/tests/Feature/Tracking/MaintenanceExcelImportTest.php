@@ -71,8 +71,8 @@ class MaintenanceExcelImportTest extends TestCase
         $this->assertSame('COMPLETED', $s1->status, 'NPBG + Nama File 2 + Tgl Selesai (formula; the file has no cached value)');
         $this->assertSame('REQUESTED', $s2->status, 'Permintaan "-" counts as filled');
         $this->assertSame('-', $s2->request_note);
-        $this->assertSame('MK/25/XI/001', app(\App\Services\DocumentNumberService::class)->peekShort('MK', \Illuminate\Support\Carbon::parse('2025-11-02')));
-        $this->assertSame('MK/25/X/002', app(\App\Services\DocumentNumberService::class)->peekShort('MK', \Illuminate\Support\Carbon::parse('2025-10-20')));
+        $this->assertSame('MK/XI/25/001', app(\App\Services\DocumentNumberService::class)->peekShort('MK', \Illuminate\Support\Carbon::parse('2025-11-02')));
+        $this->assertSame('MK/X/25/002', app(\App\Services\DocumentNumberService::class)->peekShort('MK', \Illuminate\Support\Carbon::parse('2025-10-20')));
 
         $this->actingAsRole('admin_gudang');
         $line = $this->getJson('/api/maintenance-lines')->assertOk()->json('data.1');

@@ -235,7 +235,8 @@ class UomController extends Controller
     {
         $item->load('unit:id,code,name');
         // with the ones set against an older base unit, marked needs_review (not used until reviewed)
-        $conversions = $this->converter->itemConversions($item, true)->map(fn ($c) => collect($c)->except('ratio_decimal')->all())->values();
+        $conversions = $this->converter->itemConversions($item, true)->map(fn ($c) => collect($c)->except('ratio_decimal')->all()
+            + ['mode' => ($u = $c['unit_id'] ? Unit::find($c['unit_id']) : null) ? $this->converter->mode($item, $u) : null])->values();
 
         return response()->json(['data' => [
             'item' => ['id' => $item->id, 'code' => $item->code, 'description' => $item->description, 'unit_id' => $item->unit_id, 'unit' => $item->unit?->code],
@@ -246,7 +247,9 @@ class UomController extends Controller
     /** POST /api/items/{item}/unit-conversions {unit_id, ratio}: 1 unit = ratio × the item's own unit; saved again = changed. */
     public function saveItemConversion(Request $request, Item $item): JsonResponse
     {
-        $data = $request->validate(['unit_id' => ['required', 'integer', 'exists:units,id'], 'ratio' => ['required', 'numeric', 'gte:0.000001', 'max:999999999']], ['ratio.gte' => 'Rasio harus lebih dari 0.']);
+        $data = $request->validate(['unit_id' => ['required', 'integer', 'exists:units,id'], 'ratio' => ['required', 'numeric', 'gte:0.000001', 'max:999999999'],
+            // FIXED / VARIABLE for this item; empty = by the kind of the units
+            'mode' => ['nullable', 'in:FIXED,VARIABLE']], ['ratio.gte' => 'Rasio harus lebih dari 0.']);
         if (! $item->unit_id) {
             throw ValidationException::withMessages(['unit_id' => 'Barang ini belum punya satuan utama.']);
         }
@@ -266,7 +269,8 @@ class UomController extends Controller
         }
         // saved (again) against the item's unit of today: a conversion that needed a review is reviewed
         $row = ItemUnitConversion::updateOrCreate(['item_id' => $item->id, 'unit_id' => $unit->id], ['ratio' => UomConverter::roundDec($data['ratio'], 6), 'created_by' => $request->user()->id]
-            + (SchemaCache::hasColumn('item_unit_conversions', 'base_unit_id') ? ['base_unit_id' => $item->unit_id] : []));
+            + (SchemaCache::hasColumn('item_unit_conversions', 'base_unit_id') ? ['base_unit_id' => $item->unit_id] : [])
+            + (SchemaCache::hasColumn('item_unit_conversions', 'mode') && $request->has('mode') ? ['mode' => $data['mode'] ?? null] : []));
 
         return response()->json(['data' => ['id' => $row->id]], 201);
     }

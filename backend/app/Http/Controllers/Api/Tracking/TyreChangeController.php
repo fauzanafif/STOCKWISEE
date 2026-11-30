@@ -22,7 +22,7 @@ class TyreChangeController extends Controller
             ->orderByRaw('sheet_no IS NULL')->orderByDesc('sheet_no')->latest('change_date')->latest('id');
         $request->whenFilled('status', fn ($v) => $query->where('status', strtoupper(str_replace(' ', '_', (string) $v))));
         $request->whenFilled('asset_id', fn ($v) => $query->where('asset_id', $v));
-        if ($s = $request->string('search')->trim()->value()) {
+        foreach (\App\Support\LooseSearch::words($request->string('search')->value()) as $s) {
             $query->where(fn ($q) => $q->where('nopol_raw', 'like', "%{$s}%")
                 ->orWhereLoose('new_tyre_desc', $s)->orWhere('new_serial_raw', 'like', "%{$s}%")
                 ->orWhere('old_serial_raw', 'like', "%{$s}%")->orWhere('out_npbg_no', 'like', "%{$s}%")
@@ -111,7 +111,7 @@ class TyreChangeController extends Controller
     {
         [$table, $entity, $cols] = $this->bpnSheet($sheet);
         $q = DB::table($table)->orderByRaw('sheet_no IS NULL')->orderByDesc('sheet_no')->orderByDesc('id');
-        if ($s = $request->string('search')->trim()->value()) {
+        foreach (\App\Support\LooseSearch::words($request->string('search')->value()) as $s) {
             $q->where(fn ($w) => collect($cols)->each(fn ($c) => $w->orWhere($c, 'like', "%{$s}%")));
         }
         $page = $q->paginate(min((int) $request->integer('per_page', 30), 100))->withQueryString();

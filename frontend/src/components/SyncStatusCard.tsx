@@ -1,6 +1,5 @@
 import { Loader2, CheckCircle2, XCircle, AlertTriangle } from 'lucide-react'
 import { useSyncStatus, SYNC_STEP_LABELS } from '@/features/sync/api'
-import { SYNC_SCHEDULE } from '@/components/AccurateDataNote'
 import { Card, CardContent } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 
@@ -63,7 +62,7 @@ export function SyncStatusCard() {
 
           {!isLoading && !status && (
             <p className="text-sm text-muted-foreground">
- No data from Accurate yet. Automatic sync runs at {SYNC_SCHEDULE} data will appear here after the next schedule.
+ No data from Accurate. The Accurate sync was removed; no new data comes in.
             </p>
           )}
 

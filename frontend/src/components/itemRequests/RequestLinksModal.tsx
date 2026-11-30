@@ -128,7 +128,7 @@ export function RequestLinksModal({ open, onClose }: { open: boolean; onClose: (
   const share = useShareBase()
   const links = useItemRequestLinks(open)
   const m = useItemRequestLinkMutations()
-  const forms = useRequestForms()
+  const forms = useRequestForms(true)
   const [label, setLabel] = useState('')
   const [formType, setFormType] = useState<FormType>('ATK')
   const [err, setErr] = useState<string | null>(null)

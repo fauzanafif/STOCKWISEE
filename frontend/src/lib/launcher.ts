@@ -58,17 +58,26 @@ const LAUNCHER: LauncherDef[] = [
     key: 'purchase', category: 'ops', label: 'Purchase', icon: ShoppingCart, color: 'from-fuchsia-500 to-pink-600', description: 'Purchase Order, Purchase Information, Return, Vendor',
     targets: ['Purchase Order', 'Purchase Information', 'Return', 'Vendor'],
     menus: [
-      { label: 'Orders', pages: ['Approved Purchase Request Items', 'Price Quotation', { page: 'List PO', as: 'Purchase Order' }, 'Return'] },
+      { label: 'Orders', pages: ['Orders', 'Price Quotation', { page: 'List PO', as: 'Purchase Order' }, 'Return'] },
       { label: 'Purchase Information', pages: ['Draft Purchase Information', 'Purchase Information'] },
       { label: 'Master Data', pages: ['Vendor'] },
     ],
   },
   {
-    key: 'inventory', category: 'ops', label: 'Inventory', icon: Warehouse, color: 'from-teal-500 to-emerald-700', description: 'Permintaan barang, Delivery Order, Purchase Request, Receipt, kartu stok, stock opname, safety stock',
-    targets: ['Item Request', 'Purchase Request', 'Receipt', 'Barang', 'Jasa', 'Kategori Barang', 'UOM', 'Kartu Stok', 'Physical Inventory', 'Analisis Safety Stock', 'Data Quality'],
+    key: 'sales', category: 'ops', label: 'Sales', icon: TrendingUp, color: 'from-orange-500 to-amber-600', description: 'Quotation, Sales Order, Sales Information dan pelanggan',
+    targets: ['Quotations', 'Sales Orders', 'Sales Information', 'Customers'],
     menus: [
-      { label: 'Operations', pages: [{ page: 'List Request', as: 'Item Request' }, 'Delivery Order', 'Draft Purchase Request', { page: 'List Purchase Request', as: 'Purchase Request' }, 'Receipt', 'Physical Inventory'] },
+      { label: 'Orders', pages: ['Quotations', 'Sales Orders'] },
+      { label: 'Master Data', pages: ['Sales Information', 'Customers'] },
+    ],
+  },
+  {
+    key: 'inventory', category: 'ops', label: 'Inventory', icon: Warehouse, color: 'from-teal-500 to-emerald-700', description: 'Permintaan barang, Delivery Order, Purchase Request, Receipt, kartu stok, stock opname, safety stock',
+    targets: ['Item Request', 'Purchase Request', 'Receipt', 'Barang', 'Jasa', 'Kategori Barang', 'UOM', 'Warehouses', 'Kartu Stok', 'Physical Inventory', 'Stock Adjustment', 'Analisis Safety Stock', 'Data Quality'],
+    menus: [
+      { label: 'Operations', pages: [{ page: 'List Request', as: 'Item Request' }, 'Delivery Order', 'Draft Purchase Request', { page: 'List Purchase Request', as: 'Purchase Request' }, 'Receipt', 'Physical Inventory', 'Stock Adjustment'] },
       { label: 'Products', pages: ['Barang', 'Jasa', 'Kategori Barang', 'UOM'] },
+      { label: 'Warehouse', pages: ['Warehouses'] },
       { label: 'Reporting', pages: ['Kartu Stok', 'Analisis Safety Stock', 'Data Quality'] },
     ],
   },
@@ -96,11 +105,10 @@ const LAUNCHER: LauncherDef[] = [
     targets: ['Pengaturan', 'Pekerja', 'Log Aktivitas'],
     menus: [
       { label: 'Users & Access', pages: ['Users', 'Roles & Permissions', 'Pekerja'] },
-      { label: 'Logs', pages: ['User Log', 'Accurate Sync', 'Accurate Online'] },
+      { label: 'Logs', pages: ['User Log', 'Accurate Sync'] },
       { label: 'System', pages: ['Update Alert', 'Auto Refresh'] },
     ],
   },
-  { key: 'sales', category: 'soon', label: 'Sales', icon: TrendingUp, color: 'from-orange-500 to-amber-600', description: 'Penjualan dan penawaran ke pelanggan', comingSoon: true },
   { key: 'accounting', category: 'soon', label: 'Accounting', icon: Calculator, color: 'from-sky-600 to-blue-700', description: 'Jurnal, hutang piutang dan laporan keuangan', comingSoon: true },
   { key: 'assets', category: 'soon', label: 'Assets', icon: Building2, color: 'from-stone-500 to-stone-700', description: 'Daftar aset, penyusutan dan penempatan', comingSoon: true },
   { key: 'documents', category: 'soon', label: 'Documents', icon: FileText, color: 'from-amber-500 to-orange-600', description: 'Arsip dokumen dan berkas perusahaan', comingSoon: true },

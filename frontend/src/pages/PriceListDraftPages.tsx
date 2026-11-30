@@ -1,7 +1,9 @@
 import { useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { BadgeCheck, Loader2, Plus, Search, Trash2, X } from 'lucide-react'
+import { BadgeCheck, Loader2, PenLine, Plus, Search, Send, Star, Trash2, Undo2, X } from 'lucide-react'
 import { useAuth } from '@/auth/AuthContext'
+import { LastUpdate } from '@/components/purchasing/LastUpdate'
+import { UomConvert } from '@/components/purchasing/UomConvert'
 import { PageHeader } from '@/components/PageHeader'
 import { BackLink } from '@/components/BackLink'
 import { Badge } from '@/components/ui/badge'
@@ -12,13 +14,15 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Modal } from '@/components/ui/modal'
 import { Textarea } from '@/components/ui/textarea'
-import { useAvailableItems, useDraft, useDraftActions, useDrafts, type Draft, type DraftItem } from '@/features/priceList/drafts'
+import { cellUnit, lowestVendor, paidPrice, useAvailableItems, useDraft, useDraftActions, useDrafts, type Draft, type DraftItem } from '@/features/priceList/drafts'
 import { TAX_OPTIONS, taxKey, taxShort } from '@/features/priceList/api'
 import { Chatter } from '@/components/documents/Chatter'
 import { Select } from '@/components/ui/select'
 import { useVendors } from '@/features/purchasing/api'
+import { useUnits } from '@/features/inventory/api'
 import { apiErrorMessage } from '@/lib/api'
 import { toast } from '@/lib/notify'
+import { matchesWords } from '@/lib/search'
 import { cn } from '@/lib/utils'
 import { VendorPicker } from '@/pages/PoFlowPages'
 
@@ -26,8 +30,10 @@ const fmtDate = (s: string | null) => (s ? new Date(s).toLocaleDateString('en-GB
 const fmtNum = (n: number) => n.toLocaleString('id-ID', { maximumFractionDigits: 2 })
 const fail = (e: unknown) => toast.error(apiErrorMessage(e))
 
-function StatusBadge({ status }: { status: 'DRAFT' | 'DONE' }) {
-  return status === 'DONE' ? <Badge variant="success">Prices set</Badge> : <Badge variant="neutral">Draft</Badge>
+function StatusBadge({ status }: { status: Draft['status'] }) {
+  if (status === 'DONE') return <Badge variant="success">Approved</Badge>
+  if (status === 'WAITING') return <Badge variant="warning">Waiting for Direktur</Badge>
+  return <Badge variant="neutral">Draft</Badge>
 }
 
 /** Master Items no draft holds yet, to tick: an item in another draft is not offered. */
@@ -44,13 +50,14 @@ function ItemChooser({ picked, onChange }: { picked: DraftItem[]; onChange: (ite
       </div>
       <div className="max-h-64 overflow-y-auto rounded-md border">
         {isFetching && !data && <p className="p-3 text-sm text-muted-foreground"><Loader2 className="inline size-4 animate-spin" /> Loading…</p>}
-        {data?.length === 0 && <p className="p-3 text-sm text-muted-foreground">No item left without a draft{q ? ` for “${q}”` : ''}.</p>}
+        {data?.length === 0 && <p className="p-3 text-sm text-muted-foreground">No item found{q ? ` for “${q}”` : ''}.</p>}
         <ul className="divide-y">
           {data?.map((i) => (
             <li key={i.id}>
               <label className="flex cursor-pointer items-center gap-2.5 px-3 py-2 text-sm hover:bg-muted/50">
                 <input type="checkbox" className="size-4 accent-primary" checked={on.has(i.id)} onChange={() => toggle(i)} />
-                <span className="min-w-0 flex-1"><span className="block truncate font-medium">{i.description}</span><span className="text-xs text-muted-foreground">{i.code} · {i.unit}</span></span>
+                <span className="min-w-0 flex-1"><span className="block truncate font-medium">{i.description}</span><span className="text-xs text-muted-foreground">{i.code} · {i.unit}</span>
+                  {i.in_drafts && i.in_drafts.length > 0 && <span className="ml-2 text-xs text-amber-700 dark:text-amber-400">also in {i.in_drafts.join(', ')}</span>}</span>
               </label>
             </li>
           ))}
@@ -73,8 +80,7 @@ function ItemChooser({ picked, onChange }: { picked: DraftItem[]; onChange: (ite
 function VendorChooser({ picked, onChange }: { picked: number[]; onChange: (ids: number[]) => void }) {
   const [q, setQ] = useState('')
   const { data, isLoading } = useVendors({ limit: 2000, is_active: '1' })
-  const needle = q.trim().toLowerCase()
-  const list = (data ?? []).filter((v) => !needle || `${v.name} ${v.code ?? ''}`.toLowerCase().includes(needle))
+  const list = (data ?? []).filter((v) => matchesWords(`${v.name} ${v.code ?? ''}`, q))
   const on = new Set(picked)
   const toggle = (id: number) => onChange(on.has(id) ? picked.filter((p) => p !== id) : [...picked, id])
   return (
@@ -98,6 +104,51 @@ function VendorChooser({ picked, onChange }: { picked: number[]; onChange: (ids:
         </ul>
       </div>
     </div>
+  )
+}
+
+/**
+ * The unit an item is priced in, in this draft: the unit the vendors sell it in. An item stocked in PCS and
+ * sold per KG is priced per KG; its content varies, so nothing is estimated: every receipt counts it. A unit with
+ * a fixed content the item does not know yet (1 BOX = 12 PCS) asks for it once.
+ */
+function ItemUnitModal({ draftId, item, onClose }: { draftId: number; item: DraftItem; onClose: () => void }) {
+  const act = useDraftActions(draftId)
+  const { data: units } = useUnits()
+  const [unitId, setUnitId] = useState<number>(item.unit_id ?? item.stock_unit_id ?? 0)
+  const [estimate, setEstimate] = useState(item.ratio != null && item.unit_id !== item.stock_unit_id ? String(item.ratio) : '')
+  const [err, setErr] = useState<string | null>(null)
+  const other = unitId !== 0 && unitId !== item.stock_unit_id
+  const code = units?.find((u) => u.id === unitId)?.code ?? ''
+  const save = () => {
+    setErr(null)
+    act.setItemUnit.mutate({ itemId: item.id, unit_id: other ? unitId : null, estimate: other && estimate.trim() ? Number(estimate.replace(',', '.')) : null },
+      { onSuccess: onClose, onError: (e) => setErr(apiErrorMessage(e)) })
+  }
+  return (
+    <Modal open onClose={onClose} title={`Purchase unit · ${item.code}`} description={`Stocked in ${item.stock_unit ?? item.unit}. Pick the unit the vendors sell it in: the prices are typed per that unit.`}
+      footer={<>
+        <Button variant="outline" onClick={onClose}>Cancel</Button>
+        <Button disabled={act.setItemUnit.isPending} onClick={save}>{act.setItemUnit.isPending && <Loader2 className="size-4 animate-spin" />}Save</Button>
+      </>}>
+      <div className="space-y-4">
+        <div className="space-y-1.5">
+          <Label htmlFor="iu-unit">Priced per</Label>
+          <Select id="iu-unit" value={unitId || ''} onChange={(e) => setUnitId(Number(e.target.value))}>
+            {item.stock_unit_id && <option value={item.stock_unit_id}>{item.stock_unit} (stock unit)</option>}
+            {(units ?? []).filter((u) => u.id !== item.stock_unit_id).map((u) => <option key={u.id} value={u.id}>{u.code}{u.name && u.name !== u.code ? ` · ${u.name}` : ''}</option>)}
+          </Select>
+        </div>
+        {other && (
+          <div className="space-y-1.5">
+            <Label htmlFor="iu-est">1 {code} = how many {item.stock_unit}? <span className="font-normal text-muted-foreground">(only a fixed one)</span></Label>
+            <Input id="iu-est" inputMode="decimal" value={estimate} onChange={(e) => setEstimate(e.target.value)} placeholder="e.g. 12" />
+            <p className="text-xs text-muted-foreground">Only when the content is always the same and the item does not know it yet. When it varies (KG of PCS) leave it empty: every receipt counts the {item.stock_unit}.</p>
+          </div>
+        )}
+        {err && <p className="text-sm text-destructive">{err}</p>}
+      </div>
+    </Modal>
   )
 }
 
@@ -134,10 +185,10 @@ function InlineItemAdd({ pending, onAdd }: { pending: boolean; onAdd: (item: Dra
 }
 
 /** A new draft: two buttons on top, Items and Vendors, each a list to tick; then a note. */
-function NewDraftModal({ open, onClose }: { open: boolean; onClose: () => void }) {
+export function NewDraftModal({ open, onClose, initialItems }: { open: boolean; onClose: () => void; initialItems?: DraftItem[] }) {
   const navigate = useNavigate()
   const act = useDraftActions()
-  const [items, setItems] = useState<DraftItem[]>([])
+  const [items, setItems] = useState<DraftItem[]>(initialItems ?? [])
   const [vendors, setVendors] = useState<number[]>([])
   const [note, setNote] = useState('')
   const [tab, setTab] = useState<'items' | 'vendors'>('items')
@@ -182,7 +233,7 @@ export function PriceListDraftListPage() {
     <div className="space-y-4">
       <PageHeader title="Draft Purchase Information" actions={canCreate && <Button size="sm" onClick={() => setCreating(true)}><Plus className="size-4" /> New Draft</Button>} />
       <div className="inline-flex rounded-md border bg-card p-0.5" role="tablist">
-        {[['', 'All'], ['DRAFT', 'Draft'], ['DONE', 'Prices set']].map(([k, label]) => (
+        {[['', 'All'], ['DRAFT', 'Draft'], ['WAITING', 'Waiting for Direktur'], ['DONE', 'Approved']].map(([k, label]) => (
           <button key={k} type="button" role="tab" aria-selected={status === k} onClick={() => { setStatus(k); setPage(1) }}
             className={cn('rounded px-3 py-1 text-sm', status === k ? 'bg-primary/10 font-medium text-primary' : 'text-muted-foreground hover:text-foreground')}>{label}</button>
         ))}
@@ -222,7 +273,11 @@ export function PriceListDraftListPage() {
   )
 }
 
-/** One draft: the Item × Vendor matrix; a price per crossing (in the item's own unit), then "Set Harga". */
+/**
+ * One draft: the Item × Vendor matrix; a price per crossing (in the item's own unit). Purchasing sends it to the
+ * Direktur, who picks one vendor per item and approves it (the prices go to the Purchase Information, the picks
+ * are the vendors a PO takes by default) or returns it with a note.
+ */
 export function PriceListDraftPage() {
   const id = Number(useParams().id)
   const navigate = useNavigate()
@@ -230,37 +285,77 @@ export function PriceListDraftPage() {
   const { data: d, isLoading, isError, error } = useDraft(id)
   const act = useDraftActions(id)
   const [typed, setTyped] = useState<Record<string, string>>({})
-  // Set Harga's confirmation and its note (hooks before any early return)
-  const [setting, setSetting] = useState(false)
+  // a unit picked on a crossing not priced yet: saved with its price
+  const [pickedUnit, setPickedUnit] = useState<Record<string, number>>({})
+  // the content a vendor says its unit holds, being typed ("itemId:vendorId")
+  const [typedRatio, setTypedRatio] = useState<Record<string, string>>({})
+  // the confirmation of Send / Approve / Return and its note (hooks before any early return)
+  const [step, setStep] = useState<null | 'submit' | 'approve' | 'return'>(null)
   const [doneNote, setDoneNote] = useState('')
+  // the item whose purchase unit is being set
+  const [unitOf, setUnitOf] = useState<DraftItem | null>(null)
+  // the crossing whose note is open
+  const [noteOf, setNoteOf] = useState<{ itemId: number; vendorId: number; label: string; text: string } | null>(null)
 
   if (isLoading) return <Loader2 className="mx-auto mt-10 size-6 animate-spin text-muted-foreground" />
   if (isError || !d) return <p className="mt-10 text-center text-sm text-red-600">{apiErrorMessage(error)}</p>
 
   const editable = d.status === 'DRAFT' && hasPermission('rfq.create')
+  // the Direktur decides a draft sent to them
+  const deciding = d.status === 'WAITING' && hasPermission('po.approve_director')
   const filled = Object.keys(d.cells).length
+  const chosen = d.chosen ?? {}
+  const pricedItems = d.items.filter((i) => d.vendors.some((v) => d.cells[`${i.id}:${v.id}`] != null))
+  const unpicked = pricedItems.filter((i) => chosen[String(i.id)] == null).length
   const save = (itemId: number, vendorId: number) => {
     const key = `${itemId}:${vendorId}`
     const raw = typed[key]
     if (raw === undefined) return
     const price = raw.trim() === '' ? null : Number(raw.replace(/\./g, '').replace(',', '.'))
     if (price !== null && (!Number.isFinite(price) || price <= 0)) { toast.error('Price must be above zero.'); return }
-    if (price === (d.cells[key] ?? null)) { setTyped(({ [key]: _, ...t }) => t); return }
-    act.setCell.mutate({ item_id: itemId, vendor_id: vendorId, price }, { onSuccess: () => setTyped(({ [key]: _, ...t }) => t), onError: fail })
+    const ratio = pendingRatio(key)
+    if (price === (d.cells[key] ?? null) && pickedUnit[key] == null && ratio === undefined) { setTyped(({ [key]: _, ...t }) => t); return }
+    act.setCell.mutate({ item_id: itemId, vendor_id: vendorId, price, ...(pickedUnit[key] != null && price != null ? { unit_id: pickedUnit[key] } : {}), ...(ratio !== undefined && price != null ? { ratio } : {}) },
+      { onSuccess: () => { setTyped(({ [key]: _, ...t }) => t); setTypedRatio(({ [key]: _, ...t }) => t) }, onError: fail })
   }
-  // Set Harga asks for a note (optional): it stays on the draft and in every price's history
-  const finish = () => act.finish.mutate(doneNote.trim() || null, { onSuccess: () => { setSetting(false); setDoneNote('') }, onError: fail })
+  // the content typed ("1 KG → 7 PCS"): undefined = nothing new, null = cleared
+  const pendingRatio = (key: string): number | null | undefined => {
+    const raw = typedRatio[key]
+    if (raw === undefined) return undefined
+    const n = raw.trim() === '' ? null : Number(raw.replace(',', '.'))
+    return n === (d.cell_ratios?.[key] ?? null) ? undefined : n
+  }
+  const saveRatio = (itemId: number, vendorId: number) => {
+    const key = `${itemId}:${vendorId}`
+    const ratio = pendingRatio(key)
+    if (ratio === undefined) return
+    if (ratio !== null && (!Number.isFinite(ratio) || ratio <= 0)) { toast.error('The content must be above zero.'); return }
+    const price = typed[key] !== undefined ? null : d.cells[key] ?? null
+    // not priced yet: it goes with the price
+    if (price == null) return
+    act.setCell.mutate({ item_id: itemId, vendor_id: vendorId, price, ratio, ...(pickedUnit[key] != null ? { unit_id: pickedUnit[key] } : {}) },
+      { onSuccess: () => setTypedRatio(({ [key]: _, ...t }) => t), onError: fail })
+  }
+  // each step asks for a note (optional; required to return): it stays on the draft, approve's in every price's history
+  const closeStep = () => { setStep(null); setDoneNote('') }
+  const busy = act.submit.isPending || act.approve.isPending || act.sendBack.isPending
+  const confirmStep = () => {
+    const note = doneNote.trim()
+    if (step === 'submit') act.submit.mutate(note || null, { onSuccess: closeStep, onError: fail })
+    if (step === 'approve') act.approve.mutate(note || null, { onSuccess: closeStep, onError: fail })
+    if (step === 'return') {
+      if (!note) { toast.error('Write what needs to change.'); return }
+      act.sendBack.mutate(note, { onSuccess: closeStep, onError: fail })
+    }
+  }
+  const pick = (itemId: number, vendorId: number) => act.choose.mutate({ item_id: itemId, vendor_id: vendorId }, { onError: fail })
   const remove = async () => {
     if (await confirmDialog({ title: 'Delete draft?', message: `${d.number} and its typed prices are deleted; its items can go into another draft.`, danger: true, confirmLabel: 'Delete' }))
       act.remove.mutate(undefined, { onSuccess: () => navigate('/price-list/drafts'), onError: fail })
   }
   // the cheapest by what is paid (price + its PPN): a nett price is not beaten by a lower price before PPN
-  const paid = (v: Draft['vendors'][number], price: number) => (v.price_type === 'NETT' ? price : price * (1 + v.ppn_rate / 100))
-  const lowest = (itemId: number) => {
-    const ps = d.vendors.flatMap((v) => (d.cells[`${itemId}:${v.id}`] != null ? [{ v: v.id, paid: paid(v, d.cells[`${itemId}:${v.id}`]) }] : []))
-    if (ps.length < 2) return null
-    return ps.reduce((a, b) => (b.paid < a.paid ? b : a)).v
-  }
+  const paid = paidPrice
+  const lowest = (itemId: number) => lowestVendor(d, itemId)
   const terms = (v: Draft['vendors'][number], patch: Partial<{ tax: string; vendor_ref: string }>) => {
     const o = TAX_OPTIONS.find((t) => t.key === (patch.tax ?? taxKey(v.price_type, v.ppn_rate))) ?? TAX_OPTIONS[0]
     act.setVendorTerms.mutate({ vendorId: v.id, price_type: o.price_type, ppn_rate: o.price_type === 'NETT' ? null : o.ppn_rate, vendor_ref: patch.vendor_ref ?? v.vendor_ref }, { onError: fail })
@@ -269,18 +364,34 @@ export function PriceListDraftPage() {
   return (
     <div className="space-y-4">
       <BackLink to="/price-list/drafts" label="Draft Purchase Information" />
-      <PageHeader title={d.number} actions={editable && <>
-        <Button size="sm" variant="outline" className="text-destructive" onClick={() => void remove()}><Trash2 className="size-4" /> Delete</Button>
-        <Button size="sm" disabled={!filled || act.finish.isPending} onClick={() => setSetting(true)}>{act.finish.isPending ? <Loader2 className="size-4 animate-spin" /> : <BadgeCheck className="size-4" />} Set Harga</Button>
+      <PageHeader title={d.number} actions={<>
+        {editable && <>
+          <Button size="sm" variant="outline" className="text-destructive" onClick={() => void remove()}><Trash2 className="size-4" /> Delete</Button>
+          <Button size="sm" disabled={!filled || busy} onClick={() => setStep('submit')}><Send className="size-4" /> Send to Direktur</Button>
+        </>}
+        {deciding && <>
+          <Button size="sm" variant="outline" disabled={busy} onClick={() => setStep('return')}><Undo2 className="size-4" /> Return</Button>
+          <Button size="sm" disabled={busy || unpicked > 0} title={unpicked ? `Pick a vendor for ${unpicked} more item(s)` : undefined} onClick={() => setStep('approve')}><BadgeCheck className="size-4" /> Approve</Button>
+        </>}
       </>} />
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-muted-foreground">
         <StatusBadge status={d.status} />
         {d.note && <span>{d.note}</span>}
         <span>{d.items.length} items · {d.vendors.length} vendors · {filled} prices</span>
-        <span>Last update {fmtDate(d.updated_at)}{d.done_at ? ` · set by ${d.done_by}` : ''}</span>
+        <span>Last update {fmtDate(d.updated_at)}{d.submitted_at && d.status !== 'DRAFT' ? ` · sent by ${d.submitted_by ?? '-'} ${fmtDate(d.submitted_at)}` : ''}{d.done_at ? ` · approved by ${d.done_by}` : ''}</span>
       </div>
+      {d.status === 'DRAFT' && d.return_note && (
+        <p className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm dark:border-amber-800 dark:bg-amber-950/40"><span className="font-medium">Returned by the Direktur:</span> {d.return_note}</p>
+      )}
+      {d.status === 'WAITING' && (
+        <p className="rounded-md border bg-muted/40 px-3 py-2 text-sm text-muted-foreground">
+          {deciding
+            ? <>Click a price to pick that vendor for the item (<Star className="inline size-3.5 fill-emerald-500 text-emerald-600" /> = your pick). {unpicked ? <b className="text-foreground">{unpicked} item(s) still need a pick.</b> : 'Every item is picked: approve to set the prices.'}</>
+            : 'Waiting for the Direktur to pick a vendor per item and approve. The draft is locked meanwhile.'}
+        </p>
+      )}
       {d.status === 'DONE' && d.done_note && (
-        <p className="rounded-md border bg-muted/40 px-3 py-2 text-sm"><span className="text-muted-foreground">Set Harga note:</span> {d.done_note}</p>
+        <p className="rounded-md border bg-muted/40 px-3 py-2 text-sm"><span className="text-muted-foreground">Direktur's note:</span> {d.done_note}</p>
       )}
 
       <Card className="overflow-hidden">
@@ -297,7 +408,7 @@ export function PriceListDraftPage() {
                 <th className="sticky left-0 z-10 w-10 bg-muted px-2 py-2.5 text-right font-medium">#</th>
                 <th className="sticky left-10 z-10 min-w-[16rem] bg-muted px-3 py-2.5 font-medium">Item</th>
                 {d.vendors.map((v) => (
-                  <th key={v.id} className="min-w-[11rem] border-l px-3 py-2.5 text-right align-top font-medium text-foreground">
+                  <th key={v.id} className="w-48 min-w-[12rem] border-l px-3 py-2.5 text-right align-top font-medium text-foreground">
                     <span className="inline-flex items-center gap-1">{v.name}
                       {editable && <button type="button" aria-label={`Remove column ${v.name}`} className="text-muted-foreground hover:text-destructive" onClick={() => act.removeVendor.mutate(v.id, { onError: fail })}><X className="size-3" /></button>}
                     </span>
@@ -307,9 +418,6 @@ export function PriceListDraftPage() {
                         <Select aria-label={`PPN ${v.name}`} className="h-7 w-36 text-xs" value={taxKey(v.price_type, v.ppn_rate)} onChange={(e) => terms(v, { tax: e.target.value })}>
                           {TAX_OPTIONS.map((o) => <option key={o.key} value={o.key}>{o.label}</option>)}
                         </Select>
-                        <Input aria-label={`Quotation no. ${v.name}`} className="h-7 w-36 text-right text-xs" maxLength={100} placeholder="Quotation no."
-                          defaultValue={v.vendor_ref ?? ''} onBlur={(e) => { if ((e.target.value.trim() || null) !== (v.vendor_ref ?? null)) terms(v, { vendor_ref: e.target.value.trim() }) }}
-                          onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()} />
                       </div>
                     ) : (
                       <div className="mt-0.5 text-[11px] font-normal text-muted-foreground">{[taxShort(v.price_type, v.ppn_rate), v.vendor_ref].filter(Boolean).join(' · ')}</div>
@@ -326,22 +434,85 @@ export function PriceListDraftPage() {
                     <td className="sticky left-0 z-10 w-10 bg-card px-2 py-2 text-right align-top text-xs tabular-nums text-muted-foreground">{n + 1}</td>
                     <td className="sticky left-10 z-10 bg-card px-3 py-2 align-top">
                       <div className="flex items-start gap-2">
-                        <div className="min-w-0 flex-1"><div className="font-medium">{i.description}</div><div className="text-xs text-muted-foreground">{i.code} · per {i.unit}</div></div>
+                        <div className="min-w-0 flex-1"><div className="font-medium">{i.description}</div>
+                          <div className="text-xs text-muted-foreground">{i.code}</div>
+                          <div className="text-[11px] text-muted-foreground">stock {i.stock_unit ?? i.unit}{editable && <> · <button type="button" className="text-primary hover:underline" aria-label={`Purchase units of ${i.code}`} onClick={() => setUnitOf(i)}>units</button></>}</div>
+                        </div>
                         {editable && <button type="button" aria-label={`Remove ${i.code}`} className="mt-0.5 text-muted-foreground hover:text-destructive" onClick={() => act.removeItem.mutate(i.id, { onError: fail })}><Trash2 className="size-3.5" /></button>}
                       </div>
                     </td>
                     {d.vendors.map((v) => {
                       const key = `${i.id}:${v.id}`
                       const price = d.cells[key]
+                      const isPick = chosen[String(i.id)] === v.id
+                      const canPick = deciding && price != null
+                      const note = d.notes?.[key]
                       return (
-                        <td key={v.id} className="border-l px-2 py-1.5 text-right align-top">
-                          {editable
-                            ? <Input className="ml-auto h-8 w-32 text-right tabular-nums" inputMode="decimal" placeholder="–" aria-label={`Price ${v.name} for ${i.description}`}
-                              value={typed[key] ?? (price != null ? String(price) : '')} onChange={(e) => setTyped((t) => ({ ...t, [key]: e.target.value }))} onBlur={() => save(i.id, v.id)}
-                              onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()} />
-                            : <span className="tabular-nums">{price != null ? `Rp ${fmtNum(price)}` : <span className="text-muted-foreground">–</span>}</span>}
-                          {price != null && v.price_type !== 'NETT' && <div className="mt-0.5 text-[11px] text-muted-foreground tabular-nums">= Rp {fmtNum(Math.round(paid(v, price)))} incl. PPN</div>}
-                          {price != null && low === v.id && <div className="mt-0.5 text-[11px] text-emerald-700">Cheapest</div>}
+                        <td key={v.id} className={cn('border-l p-2 align-top', isPick && 'bg-emerald-50 dark:bg-emerald-950/40', canPick && !isPick && 'cursor-pointer hover:bg-muted/60')}
+                          onClick={canPick && !isPick ? () => pick(i.id, v.id) : undefined} aria-label={canPick ? `Pick ${v.name} for ${i.description}` : undefined}>
+                          <div className="flex min-h-[5.25rem] flex-col gap-1">
+                            {/* the note (red when written), and the Direktur's pick / the lowest */}
+                            <div className="flex h-5 items-center justify-between gap-1">
+                              {d.notes_ready ? (
+                                <button type="button" title={note ?? (editable ? 'Add a note' : 'No note')} aria-label={`${note ? 'Note' : 'Add a note'}: ${i.description} · ${v.name}`}
+                                  disabled={!editable && !note} onClick={(e) => { e.stopPropagation(); setNoteOf({ itemId: i.id, vendorId: v.id, label: `${i.description} · ${v.name}`, text: note ?? '' }) }}
+                                  className={cn('rounded p-0.5 transition-colors disabled:cursor-default', note ? 'text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/40' : 'text-muted-foreground/50 hover:bg-muted hover:text-muted-foreground disabled:opacity-0')}>
+                                  <PenLine className="size-3.5" />
+                                </button>
+                              ) : <span />}
+                              {isPick ? <span className="inline-flex items-center gap-1 rounded-full bg-emerald-600 px-1.5 py-0.5 text-[10px] font-semibold text-white"><Star className="size-2.5 fill-white" />Pick</span>
+                                : price != null && low === v.id ? <span className="rounded-full bg-sky-100 px-1.5 py-0.5 text-[10px] font-semibold text-sky-800 dark:bg-sky-950 dark:text-sky-300">Lowest</span> : null}
+                            </div>
+                            {editable ? (
+                              <div className="relative">
+                                <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-xs text-muted-foreground">Rp</span>
+                                <Input className="h-9 w-full pl-8 text-right tabular-nums" inputMode="decimal" placeholder="–" aria-label={`Price ${v.name} for ${i.description}`}
+                                  value={typed[key] ?? (price != null ? fmtNum(price) : '')} onFocus={() => price != null && typed[key] === undefined && setTyped((t) => ({ ...t, [key]: String(price) }))}
+                                  onChange={(e) => setTyped((t) => ({ ...t, [key]: e.target.value }))} onBlur={() => save(i.id, v.id)}
+                                  onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()} />
+                              </div>
+                            ) : (
+                              <div className="text-right text-[15px] font-semibold tabular-nums">{price != null ? `Rp ${fmtNum(price)}` : <span className="font-normal text-muted-foreground">–</span>}</div>
+                            )}
+                            {/* the vendor's unit (the price is per it) -> the warehouse's stock unit: 1 KG -> 20 PCS */}
+                            {(() => {
+                              const u = cellUnit(d, i.id, v.id, pickedUnit[key])
+                              const units = [...(i.units ?? [])].sort((a, b) => (a.id === i.stock_unit_id ? -1 : b.id === i.stock_unit_id ? 1 : a.code.localeCompare(b.code)))
+                              const picker = editable && d.cell_units_ready && units.length >= 2
+                              // no fixed conversion of the item for this unit: how many the vendor says one holds (saved to the item by the PO)
+                              const stateable = editable && !!d.cell_ratios_ready && u.unit_id != null && u.unit_id !== u.stock_unit_id && u.conversion !== 'FIXED'
+                              if (!picker && !stateable) return <UomConvert className="justify-end" item={u} />
+                              return (
+                                <div className="flex items-center justify-end gap-1 text-xs tabular-nums">
+                                  <span className="font-semibold">1</span>
+                                  {picker ? (
+                                    <Select className="h-8 w-[4.75rem] py-0 text-xs leading-none" aria-label={`Unit ${v.name} for ${i.description}`} value={u.unit_id ?? ''} onClick={(e) => e.stopPropagation()}
+                                      onChange={(e) => {
+                                        const id = Number(e.target.value)
+                                        setTypedRatio(({ [key]: _, ...t }) => t)
+                                        if (price != null) act.setCell.mutate({ item_id: i.id, vendor_id: v.id, price, unit_id: id }, { onError: fail })
+                                        else setPickedUnit((p) => ({ ...p, [key]: id }))
+                                      }}>
+                                      {units.map((x) => <option key={x.id} value={x.id}>{x.code}</option>)}
+                                    </Select>
+                                  ) : <span className="rounded border px-1.5 py-0.5 font-medium">{u.unit}</span>}
+                                  {stateable ? (
+                                    <>
+                                      <span aria-hidden className="px-0.5 text-muted-foreground">→</span>
+                                      <Input className={cn('h-8 w-16 px-1.5 text-right text-xs tabular-nums', u.ratio == null && typedRatio[key] === undefined && 'border-sky-300')} inputMode="decimal" placeholder="?"
+                                        aria-label={`${u.stock_unit ?? ''} in 1 ${u.unit ?? ''}: ${v.name} for ${i.description}`} title="How many the vendor says one holds. Saved to the item's conversion (Master UOM) when the PO is made."
+                                        value={typedRatio[key] ?? (d.cell_ratios?.[key] != null ? String(d.cell_ratios[key]) : '')} onClick={(e) => e.stopPropagation()}
+                                        onChange={(e) => setTypedRatio((t) => ({ ...t, [key]: e.target.value }))} onBlur={() => saveRatio(i.id, v.id)}
+                                        onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()} />
+                                      <span className="rounded border border-sky-300 px-1.5 py-0.5 font-medium text-sky-700 dark:text-sky-300">{u.stock_unit}</span>
+                                    </>
+                                  ) : <UomConvert item={u} rightOnly />}
+                                </div>
+                              )
+                            })()}
+                            {price != null && v.price_type !== 'NETT' && <div className="text-right text-[11px] tabular-nums text-muted-foreground">incl. PPN Rp {fmtNum(Math.round(paid(v, price)))}</div>}
+                            <LastUpdate className="ml-auto" updates={d.updates?.[key]} now={price ?? null} unit={cellUnit(d, i.id, v.id).unit} label={`${i.description} · ${v.name}`} />
+                          </div>
                         </td>
                       )
                     })}
@@ -353,23 +524,41 @@ export function PriceListDraftPage() {
           </table>
         </div>
       </Card>
-      {d.status === 'DONE' && <p className="text-sm text-muted-foreground">These prices are in the <Link to="/price-list" className="text-primary hover:underline">Purchase Information</Link>: change them there, each change is kept in its history.</p>}
-      {setting && (
-        <Modal open onClose={() => setSetting(false)} title={`Set Harga ${d.number}?`} className="max-w-md"
-          description={`${filled} prices go to the Purchase Information. The draft is then read only; change a price there afterwards.`}
+      {d.status === 'DONE' && <p className="text-sm text-muted-foreground">These prices (with the Direktur's pick per item) are in the <Link to="/price-list" className="text-primary hover:underline">Purchase Information</Link>: change them there, each change is kept in its history.</p>}
+      {noteOf && (
+        <Modal open onClose={() => setNoteOf(null)} className="max-w-md" title="Note" description={noteOf.label}
+          footer={editable ? <>
+            {d.notes?.[`${noteOf.itemId}:${noteOf.vendorId}`] && <Button variant="outline" size="sm" className="mr-auto text-destructive" disabled={act.setNote.isPending}
+              onClick={() => act.setNote.mutate({ item_id: noteOf.itemId, vendor_id: noteOf.vendorId, note: null }, { onSuccess: () => setNoteOf(null), onError: fail })}>Clear</Button>}
+            <Button variant="outline" size="sm" onClick={() => setNoteOf(null)}>Cancel</Button>
+            <Button size="sm" disabled={act.setNote.isPending} onClick={() => act.setNote.mutate({ item_id: noteOf.itemId, vendor_id: noteOf.vendorId, note: noteOf.text.trim() || null }, { onSuccess: () => setNoteOf(null), onError: fail })}>Save note</Button>
+          </> : <Button variant="outline" size="sm" onClick={() => setNoteOf(null)}>Close</Button>}>
+          {editable
+            ? <Textarea rows={4} maxLength={500} autoFocus aria-label="Note" value={noteOf.text} onChange={(e) => setNoteOf((n) => n && { ...n, text: e.target.value })} placeholder="e.g. indent 2 weeks, stock empty, min. order 10" />
+            : <p className="whitespace-pre-wrap text-sm">{noteOf.text}</p>}
+        </Modal>
+      )}
+      {step && (
+        <Modal open onClose={closeStep} className="max-w-md"
+          title={step === 'submit' ? `Send ${d.number} to the Direktur?` : step === 'approve' ? `Approve ${d.number}?` : `Return ${d.number} to Purchasing?`}
+          description={step === 'submit' ? `${filled} prices of ${pricedItems.length} items. The Direktur picks a vendor per item (an item with one price is picked already); the draft is locked meanwhile.`
+            : step === 'approve' ? `${filled} prices go to the Purchase Information; the ${pricedItems.length} picks are the vendors a PO takes by default.`
+            : 'Purchasing can change the draft and send it again.'}
           footer={<>
-            <Button variant="outline" size="sm" onClick={() => setSetting(false)}>Cancel</Button>
-            <Button size="sm" disabled={act.finish.isPending} onClick={finish}>{act.finish.isPending && <Loader2 className="size-4 animate-spin" />} Set Harga</Button>
+            <Button variant="outline" size="sm" onClick={closeStep}>Cancel</Button>
+            <Button size="sm" disabled={busy} onClick={confirmStep}>{busy && <Loader2 className="size-4 animate-spin" />} {step === 'submit' ? 'Send' : step === 'approve' ? 'Approve' : 'Return'}</Button>
           </>}>
           <div className="space-y-1.5">
-            <Label htmlFor="pl-done-note">Note <span className="font-normal text-muted-foreground">(optional)</span></Label>
-            <Textarea id="pl-done-note" rows={3} maxLength={500} autoFocus value={doneNote} onChange={(e) => setDoneNote(e.target.value)} placeholder="e.g. Q4 quotations, prices confirmed by phone" />
-            <p className="text-xs text-muted-foreground">Kept on this draft and in the history of every price. Every step of the draft is in Chatter › Audit.</p>
+            <Label htmlFor="pl-done-note">Note {step !== 'return' && <span className="font-normal text-muted-foreground">(optional)</span>}</Label>
+            <Textarea id="pl-done-note" rows={3} maxLength={500} autoFocus value={doneNote} onChange={(e) => setDoneNote(e.target.value)}
+              placeholder={step === 'return' ? 'What needs to change' : step === 'approve' ? 'e.g. vendor A for faster delivery' : 'e.g. Q4 quotations, prices confirmed by phone'} />
+            <p className="text-xs text-muted-foreground">Kept on this draft{step === 'approve' ? ' and in the history of every price' : ''}. Every step is in Chatter › Audit.</p>
           </div>
         </Modal>
       )}
       {/* the vendors' quotations (files) and the talk about this PI document */}
       <Chatter type="price_list_draft" id={d.id} />
+      {unitOf && <ItemUnitModal draftId={d.id} item={unitOf} onClose={() => setUnitOf(null)} />}
     </div>
   )
 }

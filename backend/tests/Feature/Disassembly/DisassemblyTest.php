@@ -73,6 +73,18 @@ class DisassemblyTest extends TestCase
 
     // ------------------------------------------------------------------ helpers
 
+    /** Sent to approval, approved by the Manager and the Direktur; then back to whoever was acting. */
+    private function confirmed(string $url): void
+    {
+        $me = auth()->user();
+        $this->postJson("{$url}/confirm")->assertOk()->assertJsonPath('data.status', 'WAITING');
+        $this->actingAsRole('manager');
+        $this->postJson("{$url}/decide", ['action' => 'APPROVE'])->assertOk()->assertJsonPath('data.status', 'WAITING');
+        $this->actingAsRole('direktur');
+        $this->postJson("{$url}/decide", ['action' => 'APPROVE'])->assertOk()->assertJsonPath('data.status', 'CONFIRMED');
+        \Laravel\Sanctum\Sanctum::actingAs($me);
+    }
+
     private const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
 
     /** The warehouse hands the product over: Item Request → verification → Manager → Director → Delivery Order handover. */
@@ -140,7 +152,8 @@ class DisassemblyTest extends TestCase
     private function started(float $qty = 10, array $extra = []): array
     {
         $o = $this->order($qty, $extra);
-        $this->postJson("/api/disassembly/orders/{$o['id']}/confirm")->assertOk();
+        $this->confirmed("/api/disassembly/orders/{$o['id']}");
+        $this->issueProduct($o['id']);
         $this->postJson("/api/disassembly/orders/{$o['id']}/start")->assertOk();
 
         return $o;
@@ -167,19 +180,21 @@ class DisassemblyTest extends TestCase
     public function test_the_product_goes_out_through_a_delivery_order_and_good_components_come_in_through_receipts(): void
     {
         $o = $this->order(10);
-        $this->assertMatchesRegularExpression('#^DSA/\d{2}/[IVX]+/001$#', $o['number']);
+        $this->assertMatchesRegularExpression('#^DSA/[IVX]+/\d{2}/001$#', $o['number']);
         $this->assertEquals([20, 20, 10, 10], array_column($o['components'], 'planned'));
 
-        $this->postJson("/api/disassembly/orders/{$o['id']}/confirm")->assertOk()->assertJsonPath('data.status', 'CONFIRMED');
+        $this->confirmed("/api/disassembly/orders/{$o['id']}");
         $this->assertSame([20.0, 0.0], [$this->stock($this->kit), $this->reserved($this->kit)], 'the order holds nothing itself');
         $this->postJson("/api/disassembly/orders/{$o['id']}/confirm")->assertStatus(422);
-        $this->postJson("/api/disassembly/orders/{$o['id']}/start")->assertOk();
+        // nothing handed over yet: nobody can start taking it apart
+        $this->postJson("/api/disassembly/orders/{$o['id']}/start")->assertStatus(422)->assertJsonValidationErrors('warehouse');
 
         // the 10 boxes come from the warehouse: Item Request → Delivery Order handover
         $ir = $this->issueProduct($o['id']);
         $this->assertEquals(10, $this->getJson("/api/item-requests/{$ir['id']}")->json('data.lines.0.qty'));
         $this->assertSame(10.0, $this->stock($this->kit));
         $this->postJson("/api/disassembly/orders/{$o['id']}/request-product")->assertStatus(422); // all asked already
+        $this->postJson("/api/disassembly/orders/{$o['id']}/start")->assertOk();
 
         // pens: 18 good, 1 damaged, 1 not found
         $this->entry($o['id'], ['kind' => 'GOOD', 'item_id' => $this->pen->id, 'qty' => 18]);
@@ -273,10 +288,22 @@ class DisassemblyTest extends TestCase
         $this->assertNotNull($field);
     }
 
+    public function test_a_bom_that_makes_several_is_taken_apart_by_its_share(): void
+    {
+        $this->actingAsRole('super_admin');
+        $bom = $this->postJson('/api/mrp/boms', ['item_id' => $this->kit->id, 'output_qty' => 3, 'lines' => [['item_id' => $this->pen->id, 'qty' => 10], ['item_id' => $this->book->id, 'qty' => 6]]])->assertCreated()->json('data');
+        $this->postJson("/api/mrp/boms/{$bom['id']}/activate")->assertOk();
+        $this->assertEquals(3, $this->getJson("/api/disassembly/items/{$this->kit->id}/bom")->json('data.output_qty'));
+        $planned = fn (int $qty) => collect($this->postJson('/api/disassembly/orders', ['item_id' => $this->kit->id, 'planned_qty' => $qty, 'source_warehouse_id' => $this->wh])->assertCreated()->json('data.components'))
+            ->mapWithKeys(fn ($c) => [$c['code'] => [$c['planned'], $c['expected']]])->all();
+        // 3 boxes give the 10 pens back, not 9.99; a share that cannot be recorded counts down to 0.01
+        $this->assertEquals(['PEN.001' => [10, 10], 'BUK.001' => [6, 6]], $planned(3));
+        $this->assertEquals(['PEN.001' => [3.33, 3.33], 'BUK.001' => [2, 2]], $planned(1));
+    }
+
     public function test_partial_disassembly_and_over_recorded_results(): void
     {
         $o = $this->started(10);
-        $this->issueProduct($o['id']);
         $this->recordAll($o['id'], 8);
         $this->postJson("/api/disassembly/orders/{$o['id']}/finish", ['done_qty' => 11])->assertStatus(422)->assertJsonValidationErrors('done_qty');
         $this->postJson("/api/disassembly/orders/{$o['id']}/finish", ['done_qty' => 8])->assertOk()->assertJsonPath('data.done_qty', 8);
@@ -293,14 +320,12 @@ class DisassemblyTest extends TestCase
         $this->postJson("/api/disassembly/orders/{$o2['id']}/finish", ['done_qty' => 5])->assertOk();
     }
 
-    public function test_validation_is_refused_until_the_warehouse_handed_the_product_over(): void
+    public function test_taking_apart_does_not_start_until_the_warehouse_handed_the_product_over(): void
     {
-        $o = $this->started(10);
-        $this->recordAll($o['id'], 10);
-        $this->receiveAll($o['id'], 10);
-        $this->postJson("/api/disassembly/orders/{$o['id']}/finish")->assertOk();
-        $this->postJson("/api/disassembly/orders/{$o['id']}/validate")->assertStatus(422)->assertSeeText('DUM.001: dibongkar 10, diserahkan gudang 0 BOX');
-        $this->assertSame('TO_CLOSE', DisassemblyOrder::find($o['id'])->status);
+        $o = $this->order(10);
+        $this->confirmed("/api/disassembly/orders/{$o['id']}");
+        $this->postJson("/api/disassembly/orders/{$o['id']}/start")->assertStatus(422)->assertSeeText('DUM.001: perlu 10, diserahkan 0 BOX');
+        $this->assertSame('CONFIRMED', DisassemblyOrder::find($o['id'])->status);
         $this->assertSame(20.0, $this->stock($this->kit));
         $this->assertSame([], $this->moves($o['id']));
     }
@@ -314,7 +339,7 @@ class DisassemblyTest extends TestCase
         $this->postJson("/api/disassembly/orders/{$o['id']}/cancel")->assertStatus(422)->assertJsonValidationErrors('reason');
         $this->postJson("/api/disassembly/orders/{$o['id']}/cancel", ['reason' => 'Batal'])->assertOk()->assertJsonPath('data.status', 'CANCELLED');
         $this->assertEquals(0, $this->reserved($this->kit));
-        $this->assertEquals(20, $this->stock($this->kit));
+        $this->assertEquals(15, $this->stock($this->kit)); // the 5 handed over are on the floor: they come back with a Receipt, not with the cancel
         $this->postJson("/api/disassembly/orders/{$o['id']}/cancel", ['reason' => 'lagi'])->assertStatus(422);
         $this->assertNotNull(DB::table('disassembly_entries')->where('disassembly_order_id', $o['id'])->value('voided_at'));
 
@@ -325,7 +350,6 @@ class DisassemblyTest extends TestCase
     public function test_an_order_through_the_warehouse_is_neither_reversed_nor_marked_in_accurate(): void
     {
         $o = $this->started(5);
-        $this->issueProduct($o['id']);
         $this->recordAll($o['id'], 5);
         $this->receiveAll($o['id'], 5);
         $this->postJson("/api/disassembly/orders/{$o['id']}/finish")->assertOk();
@@ -347,7 +371,7 @@ class DisassemblyTest extends TestCase
         $show = $this->getJson("/api/disassembly/orders/{$o['id']}")->assertOk()->json('data');
         $this->assertCount(4, $show['components']);
         $this->assertTrue($show['bom_changed']);
-        $this->postJson("/api/disassembly/orders/{$o['id']}/confirm")->assertOk(); // still works from its own copy
+        $this->confirmed("/api/disassembly/orders/{$o['id']}"); // still works from its own copy
         $new = $this->order(1);
         $this->assertCount(1, $new['components']);
     }
@@ -394,5 +418,56 @@ class DisassemblyTest extends TestCase
         $mo = $this->postJson('/api/mrp/productions', ['item_id' => $this->kit->id, 'planned_qty' => 1])->assertCreated()->json('data');
         $this->assertCount(4, $mo['components']);
         $this->assertSame([], StockwiseNet::disassembly() ? array_filter(StockwiseNet::disassembly()) : []);
+    }
+
+    // ------------------------------------------------------------------ approval, no BoM, added components
+
+    public function test_a_disassembly_goes_through_the_manager_then_the_direktur(): void
+    {
+        $o = $this->order(2);
+        $url = "/api/disassembly/orders/{$o['id']}";
+        $this->postJson("{$url}/confirm")->assertOk()->assertJsonPath('data.status', 'WAITING');
+        $this->postJson("{$url}/start")->assertStatus(422);
+        $this->postJson("{$url}/decide", ['action' => 'APPROVE'])->assertForbidden();
+        $this->actingAsRole('manager');
+        $this->assertSame('DSA', $this->getJson('/api/approvals/purchasing')->assertOk()->json('data.mfg.0.type'));
+        $this->postJson("{$url}/decide", ['action' => 'APPROVE'])->assertOk()->assertJsonPath('data.approval.stage', 'DIREKTUR');
+        $this->actingAsRole('direktur');
+        $this->postJson("{$url}/decide", ['action' => 'RETURN', 'note' => 'cek lagi'])->assertOk()->assertJsonPath('data.status', 'DRAFT');
+        $this->actingAsRole('admin_gudang');
+        $this->confirmed($url);
+        $this->issueProduct($o['id']);
+        $this->postJson("{$url}/start")->assertOk();
+    }
+
+    public function test_a_disassembly_without_a_bom_and_with_added_components(): void
+    {
+        // the kit without its BoM: what comes out is typed in (totals)
+        $o = $this->order(3, ['without_bom' => true, 'components' => [['item_id' => $this->eraser->id, 'qty' => 1]]]);
+        $url = "/api/disassembly/orders/{$o['id']}";
+        $this->assertNull($o['bom_code']);
+        $this->postJson("{$url}/components", ['item_id' => $this->book->id, 'qty' => 6])->assertCreated();
+        $this->confirmed($url);
+        $this->issueProduct($o['id']);
+        $this->postJson("{$url}/start")->assertOk();
+        $this->entry($o['id'], ['kind' => 'GOOD', 'item_id' => $this->book->id, 'qty' => 4]);
+        // all three taken apart: 1 eraser and 6 books are due
+        $this->postJson("{$url}/finish", ['done_qty' => 3])->assertStatus(422);
+        $this->entry($o['id'], ['kind' => 'GOOD', 'item_id' => $this->eraser->id, 'qty' => 1]);
+        // only two taken apart: two thirds of the totals; what was really found within the total is fine
+        $this->actingAsRole('lapangan_gudang');
+        $this->postJson("{$url}/finish", ['done_qty' => 2])->assertOk()->assertJsonPath('data.status', 'TO_CLOSE');
+
+        // a component added to one made from a BoM stays through a change of quantity
+        $this->actingAsRole('admin_gudang');
+        $b = $this->order(1);
+        $extra = Item::factory()->create(['code' => 'STK.009', 'unit_id' => $this->pen->unit_id, 'is_active' => true]);
+        $this->postJson("/api/disassembly/orders/{$b['id']}/components", ['item_id' => $this->pen->id, 'qty' => 1])->assertStatus(422);
+        $this->postJson("/api/disassembly/orders/{$b['id']}/components", ['item_id' => $extra->id, 'qty' => 2])->assertCreated();
+        $show = $this->putJson("/api/disassembly/orders/{$b['id']}", ['planned_qty' => 4])->assertOk()->json('data');
+        $plan = collect($show['components'])->pluck('planned', 'item_id');
+        $this->assertEquals([8, 2], [$plan[$this->pen->id], $plan[$extra->id]]);
+        // the picker offers items without a BoM too
+        $this->assertContains($extra->id, array_column($this->getJson('/api/disassembly/items?all=1&q=STK.009')->json('data'), 'id'));
     }
 }

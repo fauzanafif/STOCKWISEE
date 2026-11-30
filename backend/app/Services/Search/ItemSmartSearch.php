@@ -104,7 +104,8 @@ final class ItemSmartSearch
             return $this->index;
         }
         $stamp = DB::table('items')->selectRaw('COUNT(*) c, MAX(updated_at) u, MAX(id) i')->first();
-        $key = 'item-smart-search:v1:'.md5(($stamp->c ?? 0).'|'.($stamp->u ?? '').'|'.($stamp->i ?? 0));
+        $names = DB::table('item_aliases')->selectRaw('COUNT(*) c, MAX(updated_at) u, MAX(id) i, SUM(id) s')->first();
+        $key = 'item-smart-search:v2:'.md5(implode('|', [$stamp->c ?? 0, $stamp->u ?? '', $stamp->i ?? 0, $names->c ?? 0, $names->u ?? '', $names->i ?? 0, $names->s ?? 0]));
 
         return $this->index = Cache::remember($key, now()->addDays(2), fn () => $this->build());
     }
@@ -115,11 +116,18 @@ final class ItemSmartSearch
         $inverted = [];
         $brandCount = [];
         $rows = DB::table('items')->orderBy('id')->get(['id', 'code', 'description']);
+        // the item's other names (technical, vendor, warehouse) find it as well
+        $aliases = DB::table('item_aliases')->get(['item_id', 'alias_description'])->groupBy('item_id');
         foreach ($rows as $r) {
             $desc = (string) $r->description;
             [$sizes] = self::sizes($desc);
             // the words as written (so "7.50" alone still finds 7.50-16), plus each size's width both ways: 7.50 / 750
             $tokens = self::tokens($desc);
+            foreach ($aliases[$r->id] ?? [] as $a) {
+                array_push($tokens, ...self::tokens($a->alias_description));
+                array_push($sizes, ...self::sizes($a->alias_description)[0]);
+            }
+            $sizes = array_values(array_unique($sizes));
             foreach ($sizes as $sz) {
                 if (preg_match('/^SZ(\d{1,2})(\d{2})-/', $sz, $w)) {
                     $tokens[] = $w[1].$w[2];

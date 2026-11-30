@@ -1,15 +1,13 @@
 import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { Ban, Loader2, Plus, Save, Send, Trash2 } from 'lucide-react'
+import { Ban, FileStack, Loader2, Plus, Save, Send, Trash2 } from 'lucide-react'
 import { apiErrorMessage } from '@/lib/api'
-import { DRAFT_STATUS, useDraftActions, useDraftLineActions, useDraftLines, usePpbDraft, usePpbDrafts, useSavedDraftActions, useSavedDrafts, type DraftLineRow, type PpbDraftLine, type SavedDraft } from '@/features/ppbDrafts/api'
+import { DRAFT_STATUS, useDraftActions, useDraftLineActions, useDraftLines, usePpbDraft, useSavedDraftActions, useSavedDrafts, type DraftLineRow, type PpbDraftLine, type SavedDraft } from '@/features/ppbDrafts/api'
 import type { ItemLookupResult } from '@/features/inventory/api'
 import { BackLink } from '@/components/BackLink'
-import { DataTable, type Column } from '@/components/DataTable'
 import { DetailFallback } from '@/components/DetailFallback'
 import { ItemPicker } from '@/components/ItemPicker'
 import { PageHeader } from '@/components/PageHeader'
-import { useInfiniteRows } from '@/components/InfiniteRows'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
@@ -17,6 +15,7 @@ import { confirmDialog } from '@/components/ui/confirm'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Modal } from '@/components/ui/modal'
+import { matchesWords } from '@/lib/search'
 import { invalidTo, toast } from '@/lib/notify'
 import { SmartButtons } from '@/components/documents/SmartButtons'
 import { Chatter } from '@/components/documents/Chatter'
@@ -26,28 +25,17 @@ const fmtDateTime = (v: string | null) => (v ? new Date(v).toLocaleString('en-GB
 const fmtQty = (n: number | null | undefined) => (n == null ? '—' : n.toLocaleString('id-ID', { maximumFractionDigits: 2 }))
 const today = () => new Date().toISOString().slice(0, 10)
 
-/** Draft PPB: the list of items to buy (from Request Barang or Safety Stock) — picked into one PPB. */
+/** Draft Purchase Request: every item still to be requested (from Item Requests, Manufacturing, Safety Stock), in one list. */
 export function PpbDraftListPage() {
-  const [params, setParams] = useSearchParams()
-  const tab = params.get('tab') === 'saved' ? 'saved' : params.get('tab') === 'docs' ? 'docs' : 'lines'
-  const saved = useSavedDrafts()
   return (
     <div className="space-y-4">
-      <PageHeader title="Draft Purchase Request" subtitle="Items to be purchased, from Item Requests (short / empty stock) and Safety Stock (Restock). Tick items, then submit them as one Purchase Request." />
-      <div className="inline-flex rounded-lg border bg-card p-0.5">
-        {([['lines', 'To do'], ['saved', `Drafts${saved.data?.length ? ` (${saved.data.length})` : ''}`], ['docs', 'Source history']] as const).map(([k, label]) => (
-          <button key={k} type="button" onClick={() => setParams(k === 'lines' ? {} : { tab: k })}
-            className={tab === k ? 'rounded-md bg-primary/10 px-3 py-1.5 text-sm font-medium text-primary' : 'rounded-md px-3 py-1.5 text-sm text-muted-foreground hover:bg-muted'}>
-            {label}
-          </button>
-        ))}
-      </div>
-      {tab === 'lines' ? <DraftLinesList /> : tab === 'saved' ? <SavedDraftsList /> : <DraftDocsList />}
+      <PageHeader title="Draft Purchase Request" subtitle="Items to buy. Tick them and submit them as a Purchase Request." icon={<FileStack className="size-5" />} />
+      <DraftLinesList />
+      <SavedDraftsList />
     </div>
   )
 }
 
-/** Where a line comes from: a Request Barang (number, requester) or Safety Stock. */
 function SourceCell({ l }: { l: DraftLineRow }) {
   const s = l.source
   if (s.type === 'REQUEST') {
@@ -63,6 +51,14 @@ function SourceCell({ l }: { l: DraftLineRow }) {
       </div>
     )
   }
+  if (s.type === 'MO' && s.mo) {
+    return (
+      <div className="leading-tight">
+        <span className="inline-block rounded bg-indigo-50 px-1.5 py-0.5 text-xs font-medium text-indigo-800">Manufacturing</span>
+        <div className="mt-0.5 text-xs">{s.mo.id ? <Link to={`/mrp/orders/${s.mo.id}`} className="text-primary hover:underline">{s.mo.number}</Link> : s.mo.number}{s.created_by && <span className="text-muted-foreground"> · {s.created_by}</span>}</div>
+      </div>
+    )
+  }
   return (
     <div className="leading-tight">
       <span className="inline-block rounded bg-amber-50 px-1.5 py-0.5 text-xs font-medium text-amber-800">Safety stock</span>
@@ -72,13 +68,8 @@ function SourceCell({ l }: { l: DraftLineRow }) {
 }
 
 export function DraftLinesList() {
-  const [source, setSource] = useState('')
-  const [search, setSearch] = useState('')
-  const { data, isLoading } = useDraftLines({ source: source || undefined, search: search.trim() || undefined })
+  const { data, isLoading } = useDraftLines({})
   const act = useDraftLineActions()
-  const savedAct = useSavedDraftActions()
-  const [saving, setSaving] = useState(false)
-  const [draftName, setDraftName] = useState('')
   const [picked, setPicked] = useState<Set<number>>(new Set())
   const [qty, setQty] = useState<Record<number, string>>({})
   const [open, setOpen] = useState(false)
@@ -87,8 +78,11 @@ export function DraftLinesList() {
   const [divisi, setDivisi] = useState('')
   const [keterangan, setKeterangan] = useState('')
   const [err, setErr] = useState<string | null>(null)
-  const rows = data?.data ?? []
-  const by = data?.meta.by_source ?? {}
+  const [params] = useSearchParams()
+  // ?find= — opened from the document that asked for it (e.g. a Manufacturing Order)
+  const [search, setSearch] = useState(params.get('find') ?? '')
+  const all = data?.data ?? []
+  const rows = all.filter((l) => matchesWords([l.kode_barang, l.deskripsi_barang, l.basis, l.catatan, l.source.draft_number, l.source.item_request_number, l.source.mo?.number, l.source.requester].filter(Boolean).join(' '), search))
   const allOn = rows.length > 0 && rows.every((r) => picked.has(r.id))
   const toggle = (id: number) => setPicked((p) => { const n = new Set(p); if (n.has(id)) n.delete(id); else n.add(id); return n })
   const saveQty = (l: DraftLineRow) => {
@@ -106,31 +100,20 @@ export function DraftLinesList() {
     })
   }
 
-  const saveDraft = () => {
-    setErr(null)
-    savedAct.save.mutate({ line_ids: [...picked], name: draftName.trim() || null }, {
-      onSuccess: () => { setSaving(false); setPicked(new Set()); setDraftName('') },
-      onError: (e) => setErr(apiErrorMessage(e)),
-    })
-  }
-
   return (
-    <div className="space-y-4">
-      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-        <div className="inline-flex max-w-full overflow-x-auto rounded-lg border bg-card p-0.5">
-          {([['', 'All', (by.REQUEST ?? 0) + (by.RESTOCK ?? 0)], ['REQUEST', 'From request', by.REQUEST ?? 0], ['RESTOCK', 'Safety stock', by.RESTOCK ?? 0]] as const).map(([k, label, n]) => (
-            <button key={k || 'all'} type="button" onClick={() => { setSource(k); setPicked(new Set()) }}
-              className={source === k ? 'rounded-md bg-primary/10 px-3 py-1.5 text-sm font-medium text-primary' : 'rounded-md px-3 py-1.5 text-sm text-muted-foreground hover:bg-muted'}>
-              {label}{!source || source === k ? ` (${n})` : ''}
-            </button>
-          ))}
+    <section className="space-y-3" aria-label="Draft Purchase Request">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-3">
+          <Input className="sm:w-80" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search item / document" aria-label="Search" />
+          <span className="text-sm text-muted-foreground">{rows.length} items{picked.size ? ` · ${picked.size} selected` : ''}</span>
         </div>
-        <Input className="sm:w-72" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search item / request no. / requester" aria-label="Search" />
+        <Button size="sm" disabled={picked.size === 0} onClick={() => { setErr(null); setOpen(true) }}><Send className="size-4" /> Submit as Purchase Request</Button>
       </div>
 
       {/* phone: one card per item */}
       <Card className="overflow-hidden sm:hidden">
         <ul className="divide-y">
+          {!isLoading && rows.length === 0 && <li className="px-3 py-10 text-center text-sm text-muted-foreground">{all.length ? 'Nothing matches.' : 'No items need a Purchase Request.'}</li>}
           {rows.map((l) => (
             <li key={l.id} className={picked.has(l.id) ? 'space-y-2 bg-primary/5 p-3 text-sm' : 'space-y-2 p-3 text-sm'}>
               <label className="flex items-start gap-3">
@@ -147,21 +130,20 @@ export function DraftLinesList() {
                     value={qty[l.id] ?? String(l.qty)} onChange={(e) => setQty((q) => ({ ...q, [l.id]: e.target.value }))} onBlur={() => saveQty(l)} />
                   <span className="text-xs text-muted-foreground">{l.satuan ?? ''}</span>
                   <button type="button" className="rounded p-1.5 text-muted-foreground hover:text-destructive" aria-label={`Delete ${l.deskripsi_barang}`}
-                    onClick={async () => { if (await confirmDialog({ message: `Delete "${l.deskripsi_barang}" from Draft Purchase Request? This item will not be bought.`, danger: true })) act.remove.mutate(l.id) }}>
+                    onClick={async () => { if (await confirmDialog({ message: `Delete "${l.deskripsi_barang}" from this list? This item will not be bought.`, danger: true })) act.remove.mutate(l.id) }}>
                     <Trash2 className="size-4" />
                   </button>
                 </div>
               </div>
             </li>
           ))}
-          {!isLoading && rows.length === 0 && <li className="px-3 py-10 text-center text-muted-foreground">No items need a Purchase Request.</li>}
         </ul>
       </Card>
 
       <Card className="hidden overflow-hidden sm:block">
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
-            <thead className="whitespace-nowrap border-b bg-muted/40 text-left text-xs text-muted-foreground">
+            <thead className="sticky top-0 z-[1] whitespace-nowrap border-b bg-muted text-left text-xs text-muted-foreground">
               <tr>
                 <th className="w-10 px-3 py-2.5"><input type="checkbox" className="size-4 accent-primary" aria-label="Select all" checked={allOn}
                   onChange={() => setPicked(allOn ? new Set() : new Set(rows.map((r) => r.id)))} /></th>
@@ -173,6 +155,8 @@ export function DraftLinesList() {
               </tr>
             </thead>
             <tbody className="divide-y">
+              {isLoading && <tr><td colSpan={6} className="px-3 py-12 text-center text-muted-foreground"><Loader2 className="mx-auto size-5 animate-spin" /></td></tr>}
+              {!isLoading && rows.length === 0 && <tr><td colSpan={6} className="px-3 py-12 text-center text-muted-foreground">{all.length ? 'Nothing matches.' : 'No items need a Purchase Request.'}</td></tr>}
               {rows.map((l) => (
                 <tr key={l.id} className={picked.has(l.id) ? 'bg-primary/5 align-top' : 'align-top'}>
                   <td className="px-3 py-3"><input type="checkbox" className="size-4 accent-primary" checked={picked.has(l.id)} onChange={() => toggle(l.id)} aria-label={`Select ${l.deskripsi_barang}`} /></td>
@@ -195,37 +179,18 @@ export function DraftLinesList() {
                   <td className="px-3 py-3"><SourceCell l={l} /></td>
                   <td className="px-2 py-2">
                     <button type="button" className="rounded p-2 text-muted-foreground hover:bg-muted hover:text-destructive" aria-label={`Delete ${l.deskripsi_barang}`}
-                      onClick={async () => { if (await confirmDialog({ message: `Delete "${l.deskripsi_barang}" from Draft Purchase Request? This item will not be bought.`, danger: true })) act.remove.mutate(l.id) }}>
+                      onClick={async () => { if (await confirmDialog({ message: `Delete "${l.deskripsi_barang}" from this list? This item will not be bought.`, danger: true })) act.remove.mutate(l.id) }}>
                       <Trash2 className="size-4" />
                     </button>
                   </td>
                 </tr>
               ))}
-              {!isLoading && rows.length === 0 && <tr><td colSpan={6} className="px-3 py-12 text-center text-muted-foreground">No items need a Purchase Request.</td></tr>}
-              {isLoading && <tr><td colSpan={6} className="px-3 py-12 text-center text-muted-foreground"><Loader2 className="mx-auto size-5 animate-spin" /></td></tr>}
             </tbody>
           </table>
         </div>
       </Card>
 
       {err && !open && <p className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">{err}</p>}
-      <div className="sticky bottom-2 flex items-center justify-between gap-2 rounded-lg border bg-card p-2.5 shadow-md">
-        <span className="text-sm text-muted-foreground">{picked.size ? `${picked.size} items selected` : ''}</span>
-        <div className="flex flex-wrap justify-end gap-2">
-          <Button variant="outline" disabled={picked.size === 0} onClick={() => { setErr(null); setSaving(true) }}>Save as draft</Button>
-          <Button disabled={picked.size === 0} onClick={() => { setErr(null); setOpen(true) }}><Send className="size-4" /> Submit as Purchase Request</Button>
-        </div>
-      </div>
-
-      <Modal open={saving} onClose={() => setSaving(false)} title="Save as draft" className="max-w-sm" description={`${picked.size} items wait in a draft. Nobody is asked to approve yet.`}
-        footer={<>
-          <Button variant="outline" size="sm" onClick={() => setSaving(false)}>Cancel</Button>
-          <Button size="sm" disabled={savedAct.save.isPending} onClick={saveDraft}>{savedAct.save.isPending && <Loader2 className="size-4 animate-spin" />} Save draft</Button>
-        </>}>
-        <div className="space-y-1"><Label htmlFor="sd-name">Name <span className="font-normal text-muted-foreground">(optional)</span></Label><Input id="sd-name" autoFocus value={draftName} maxLength={150} onChange={(e) => setDraftName(e.target.value)} /></div>
-        {err && <p className="mt-3 text-sm text-destructive">{err}</p>}
-      </Modal>
-
       <Modal open={open} onClose={() => setOpen(false)} title="Submit as Purchase Request" description={`${picked.size} items become one Purchase Request document, then wait for Manager → Director approval.`}
         footer={<>
           <Button variant="outline" size="sm" onClick={() => setOpen(false)}>Cancel</Button>
@@ -239,7 +204,7 @@ export function DraftLinesList() {
         </div>
         {err && <p className="mt-3 text-sm text-destructive">{err}</p>}
       </Modal>
-    </div>
+    </section>
   )
 }
 
@@ -250,8 +215,7 @@ function SavedDraftsList() {
   const lineAct = useDraftLineActions()
   const [editing, setEditing] = useState<SavedDraft | null>(null)
   const [qty, setQty] = useState<Record<number, string>>({})
-  if (isLoading) return <p className="py-12 text-center"><Loader2 className="mx-auto size-5 animate-spin text-muted-foreground" /></p>
-  if (!data?.length) return <Card className="px-3 py-12 text-center text-sm text-muted-foreground">No drafts. Tick items in To do, then Save as draft.</Card>
+  if (isLoading || !data?.length) return null
   const saveQty = (id: number, was: number) => {
     const v = Number((qty[id] ?? '').replace(',', '.'))
     if (qty[id] === undefined || v === was) return
@@ -259,7 +223,8 @@ function SavedDraftsList() {
     lineAct.update.mutate({ id, qty: v }, { onError: (e) => toast.fromError(e, apiErrorMessage(e)) })
   }
   return (
-    <div className="space-y-4">
+    <section className="space-y-3" aria-label="Saved for later">
+      <h2 className="text-sm font-semibold">Saved for later <span className="font-normal text-muted-foreground">{data.length}</span></h2>
       {data.map((d) => (
         <Card key={d.id} className="overflow-hidden">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2.5">
@@ -268,7 +233,7 @@ function SavedDraftsList() {
               <div className="text-xs text-muted-foreground">{[`${d.lines.length} items`, d.no_ppb, d.created_by, fmtDateTime(d.updated_at)].filter(Boolean).join(' · ')}</div>
             </div>
             <div className="flex flex-wrap gap-2">
-              <Button size="sm" variant="ghost" disabled={act.discard.isPending} onClick={async () => { if (await confirmDialog({ message: `Remove this draft? Its ${d.lines.length} items go back to To do.` })) act.discard.mutate(d.id) }}>Return all to To do</Button>
+              <Button size="sm" variant="ghost" disabled={act.discard.isPending} onClick={async () => { if (await confirmDialog({ message: `Remove this draft? Its ${d.lines.length} items go back to the list.` })) act.discard.mutate(d.id) }}>Return all to the list</Button>
               <Button size="sm" onClick={() => setEditing(d)}><Send className="size-4" /> Continue</Button>
             </div>
           </div>
@@ -285,7 +250,7 @@ function SavedDraftsList() {
                     <td className="px-3 py-1.5"><div className="flex items-center justify-end gap-1">
                       <Input className="h-8 w-20 text-right tabular-nums" inputMode="decimal" aria-label={`Qty ${l.deskripsi_barang}`} value={qty[l.id] ?? String(l.qty)} onChange={(e) => setQty((q) => ({ ...q, [l.id]: e.target.value }))} onBlur={() => saveQty(l.id, l.qty)} />
                       <span className="w-10 text-xs text-muted-foreground">{l.satuan ?? ''}</span></div></td>
-                    <td className="whitespace-nowrap px-3 py-1.5 text-right"><Button size="sm" variant="ghost" className="h-8" disabled={act.release.isPending} onClick={() => act.release.mutate({ id: d.id, line: l.id })}>Return to To do</Button></td>
+                    <td className="whitespace-nowrap px-3 py-1.5 text-right"><Button size="sm" variant="ghost" className="h-8" disabled={act.release.isPending} onClick={() => act.release.mutate({ id: d.id, line: l.id })}>Return to the list</Button></td>
                   </tr>
                 ))}
               </tbody>
@@ -294,7 +259,7 @@ function SavedDraftsList() {
         </Card>
       ))}
       {editing && <SavedDraftModal d={editing} onClose={() => setEditing(null)} />}
-    </div>
+    </section>
   )
 }
 
@@ -331,37 +296,6 @@ function SavedDraftModal({ d, onClose }: { d: SavedDraft; onClose: () => void })
       </div>
       {err && <p className="mt-3 text-sm text-destructive">{err}</p>}
     </Modal>
-  )
-}
-
-/** The draft documents themselves (each Restock / each request's shortage), and what became of them. */
-function DraftDocsList() {
-  const navigate = useNavigate()
-  const [status, setStatus] = useState('')
-  const [page, setPage] = useState(1)
-  const { data, isLoading } = usePpbDrafts({ status: status || undefined, page })
-  const { rows, footer } = useInfiniteRows(data, page, setPage)
-  const columns: Column<(typeof rows)[number]>[] = [
-    { key: 'number', header: 'No. Draft', cell: (r) => <span className="text-[13px] font-semibold text-primary">{r.number}</span> },
-    { key: 'lines', header: 'Item', cell: (r) => `${r.lines_count} items` },
-    { key: 'src', header: 'Source', cell: (r) => r.item_request_number ? <span className="whitespace-nowrap">Request <span className="text-[13px]">{r.item_request_number}</span></span> : <span className="text-muted-foreground">Safety stock</span> },
-    { key: 'by', header: 'Created', cell: (r) => <span className="whitespace-nowrap text-muted-foreground">{fmtDateTime(r.created_at)}{r.created_by_name ? ` · ${r.created_by_name}` : ''}</span> },
-    { key: 'ppb', header: 'Purchase Request No', cell: (r) => r.no_ppb ? <span className="text-[13px]">{r.no_ppb}</span> : <span className="text-muted-foreground">—</span> },
-    { key: 'status', header: 'Status', cell: (r) => <Badge variant={DRAFT_STATUS[r.status].variant}>{DRAFT_STATUS[r.status].label}</Badge> },
-  ]
-  return (
-    <div className="space-y-4">
-      <div className="inline-flex rounded-lg border bg-card p-0.5">
-        {([['', 'All'], ['DRAFT', 'There are still items'], ['DIAJUKAN', 'Already a Purchase Request'], ['DIBATALKAN', 'Cancelled']] as const).map(([k, label]) => (
-          <button key={k || 'all'} type="button" onClick={() => { setStatus(k); setPage(1) }}
-            className={status === k ? 'rounded-md bg-primary/10 px-3 py-1.5 text-sm font-medium text-primary' : 'rounded-md px-3 py-1.5 text-sm text-muted-foreground hover:bg-muted'}>
-            {label}
-          </button>
-        ))}
-      </div>
-      <DataTable columns={columns} rows={rows} footer={footer} rowKey={(r) => r.id} isLoading={isLoading}
-        onRowClick={(r) => navigate(`/ppb/drafts/${r.id}`)} emptyText="No drafts yet." />
-    </div>
   )
 }
 

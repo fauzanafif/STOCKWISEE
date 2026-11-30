@@ -7,12 +7,12 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 
 /**
- * Manufacturing Order: DRAFT → CONFIRMED → IN_PROGRESS → TO_CLOSE → DONE, or CANCELLED.
- * The BoM is copied into its components when it is created, so a later BoM change never alters it.
+ * Manufacturing Order: DRAFT → WAITING (approval) → CONFIRMED → IN_PROGRESS → TO_CLOSE → DONE, or CANCELLED.
+ * The BoM (if it has one) is copied into its components when it is created, so a later BoM change never alters it.
  */
 class MrpProduction extends Model
 {
-    public const STATUSES = ['DRAFT', 'CONFIRMED', 'IN_PROGRESS', 'TO_CLOSE', 'DONE', 'CANCELLED'];
+    public const STATUSES = ['DRAFT', 'WAITING', 'CONFIRMED', 'IN_PROGRESS', 'TO_CLOSE', 'DONE', 'CANCELLED'];
 
     public const PRIORITIES = ['NORMAL', 'URGENT'];
 
@@ -21,7 +21,7 @@ class MrpProduction extends Model
     protected function casts(): array
     {
         $casts = ['planned_start' => 'date', 'planned_finish' => 'date'];
-        foreach (['confirmed', 'started', 'finished', 'done', 'cancelled', 'reversed', 'accurate_recorded'] as $step) {
+        foreach (['confirmed', 'started', 'finished', 'done', 'cancelled', 'reversed', 'accurate_recorded', 'submitted', 'approved_manager', 'approved_director'] as $step) {
             $casts["{$step}_at"] = 'datetime';
         }
 
@@ -41,6 +41,12 @@ class MrpProduction extends Model
     public function components(): HasMany
     {
         return $this->hasMany(MrpProductionComponent::class)->orderBy('sort')->orderBy('id');
+    }
+
+    /** Leftover material that goes back to the warehouse with a Receipt. */
+    public function leftovers(): HasMany
+    {
+        return $this->hasMany(MrpProductionLeftover::class)->orderBy('sort')->orderBy('id');
     }
 
     public function entries(): HasMany

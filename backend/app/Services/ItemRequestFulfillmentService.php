@@ -12,6 +12,7 @@ use App\Models\User;
 use App\Services\Inventory\StockLedgerService;
 use App\Services\Notifications\NotificationDispatcher;
 use App\Services\Tracking\TrackingPhotoService;
+use App\Support\RequestOrigin;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -50,7 +51,7 @@ class ItemRequestFulfillmentService
         if (! $itemId) {
             return null;
         }
-        $row = Inventory::where('item_id', $itemId)->selectRaw('SUM(actual_qty - reserved_qty) a, MAX(stock_known) k')->first();
+        $row = Inventory::where('item_id', $itemId)->selectRaw('SUM(actual_qty - reserved_qty) a, MAX(CASE WHEN stock_known THEN 1 ELSE 0 END) k')->first();
 
         return $row && $row->a !== null ? round(max(0.0, (float) $row->a), 2) : null;
     }
@@ -175,6 +176,7 @@ class ItemRequestFulfillmentService
         $draft = null;
         DB::transaction(function () use (&$request, $user, $lines, &$draft) {
             $request = ItemRequest::lockForUpdate()->findOrFail($request->id);
+            SalesOrderService::assertNotUnderReview($request);
             if (! in_array($request->status, ItemRequest::FULFILMENT_STATUSES, true)) {
                 throw ValidationException::withMessages(['status' => 'Request ini belum bisa disiapkan ('.ItemRequestApprovalService::label($request->status).').']);
             }
@@ -213,6 +215,7 @@ class ItemRequestFulfillmentService
                 throw ValidationException::withMessages(['lines' => 'Isi jumlah yang diberikan, atau teruskan kekurangannya ke Draft PPB.']);
             }
 
+            $origin = RequestOrigin::of($request);
             if ($give !== []) {
                 if ($ready) {
                     [$f, $seq, $noNpbg] = [$ready, $ready->seq, $ready->no_npbg];
@@ -235,7 +238,9 @@ class ItemRequestFulfillmentService
                         'deskripsi_barang' => $l->item?->description ?? $l->deskripsi_barang,
                         'kuantitas' => $qty, 'satuan' => $l->satuan, 'peminta' => $request->requester_name,
                         'deskripsi' => mb_substr(trim("Request {$request->number}".($l->note ? ", {$l->note}" : '')), 0, 500),
-                        'keterangan' => "Dari request {$request->number}".($seq > 1 ? " (NPBG lanjutan #{$seq})" : ''),
+                        // a sale is shipped to the customer's address
+                        'alamat_kirim' => isset($origin['address']) ? mb_substr($origin['address'], 0, 255) : null,
+                        'keterangan' => ($origin ? "{$origin['label']} {$origin['number']} · " : '')."Dari request {$request->number}".($seq > 1 ? " (NPBG lanjutan #{$seq})" : ''),
                         'unit_ratio' => 1, 'created_by' => $user?->id,
                     ]);
                     $wh = $this->reserve($l->item_id, $qty, $npbg, $user, "Dipesan NPBG {$noNpbg} · request {$request->number}");
@@ -275,7 +280,7 @@ class ItemRequestFulfillmentService
         }
         if ($request->status === 'DISIAPKAN' && $request->fulfillments()->where('status', 'DISIAPKAN')->exists()) {
             NotificationDispatcher::toPermission(ItemRequestApprovalService::HANDOVER_PERMISSION, 'request', 'info', "Siapkan barang: {$request->number}",
-                'NPBG dibuat dari stok. Siapkan barangnya lalu lakukan serah terima.', "/item-requests/{$request->id}#siapkan");
+                ($o = RequestOrigin::of($request)) && $o['type'] === RequestOrigin::SO ? "{$o['number']} · {$o['customer']}: NPBG dibuat dari stok. Siapkan barangnya lalu kirim ke pelanggan." : 'NPBG dibuat dari stok. Siapkan barangnya lalu lakukan serah terima.', "/item-requests/{$request->id}#siapkan");
         }
 
         return $request;
@@ -294,6 +299,7 @@ class ItemRequestFulfillmentService
         DB::transaction(function () use (&$request, $f, $user, $photo, $signature, $receivedBy, $note, $handed, $drop, $reasons, $proxyCode, $serials) {
             $request = ItemRequest::lockForUpdate()->findOrFail($request->id);
             $f = ItemRequestFulfillment::lockForUpdate()->with('lines')->findOrFail($f->id);
+            SalesOrderService::assertNotUnderReview($request);
             if ($f->item_request_id !== $request->id || ! in_array($f->status, self::OPEN, true)) {
                 throw ValidationException::withMessages(['status' => 'Tidak ada barang yang menunggu serah terima di sini.']);
             }
@@ -322,6 +328,11 @@ class ItemRequestFulfillmentService
                     $picked = app(\App\Services\SerialStock::class)->pick($code, $got, $chosen, (int) $fl->npbg_id, "serials.{$fl->id}", $request->id);
                     Npbg::whereKey($fl->npbg_id)->update(['no_seri' => \App\Support\RiSerials::join($picked)]);
                 }
+            }
+            // the goods of a Sales Order are shipped: $receivedBy is who takes them along (driver, courier, the customer)
+            $sale = RequestOrigin::isSale($request) ? RequestOrigin::of($request) : null;
+            if ($sale && filled($proxyCode)) {
+                throw ValidationException::withMessages(['proxy_code' => 'Barang Sales Order dikirim ke pelanggan, tidak diambil lewat wakil peminta.']);
             }
             // picked up by a representative: the code the requester gave them, scanned here (one use)
             $proxy = filled($proxyCode) ? app(ItemRequestProxyService::class)->verify($request, (string) $proxyCode) : null;
@@ -366,9 +377,23 @@ class ItemRequestFulfillmentService
             // the request keeps its latest serah terima too (older screens, Cek Permintaan)
             $request->update(['handed_over_at' => now(), 'handed_over_by' => $user->id, 'received_by_name' => $f->received_by_name, 'handover_note' => $f->note]);
             $proxy?->update(['used_at' => now(), 'used_by' => $user->id, 'item_request_fulfillment_id' => $f->id]);
-            $this->approvals->log($request, 'SERAH_TERIMA', 'HANDOVER', $user, "NPBG {$f->no_npbg} (#{$f->seq}) diserahkan ke {$f->received_by_name}".($proxy ? ' · kode wakil terverifikasi' : '').': '.implode('; ', $parts).($f->note ? ". Catatan: {$f->note}" : ''));
+            $this->approvals->log($request, 'SERAH_TERIMA', 'HANDOVER', $user, ($sale ? "NPBG {$f->no_npbg} (#{$f->seq}) dikirim ke {$sale['customer']}, dibawa {$f->received_by_name}" : "NPBG {$f->no_npbg} (#{$f->seq}) diserahkan ke {$f->received_by_name}").($proxy ? ' · kode wakil terverifikasi' : '').': '.implode('; ', $parts).($f->note ? ". Catatan: {$f->note}" : ''));
+            if ($sale) {
+                $docs = $f->lines->pluck('npbg_id')->filter()->all();
+                Npbg::whereIn('id', $docs)->update(['shipdate' => now()->toDateString()]);
+                if (filled($sale['address'])) {
+                    Npbg::whereIn('id', $docs)->whereNull('alamat_kirim')->update(['alamat_kirim' => mb_substr($sale['address'], 0, 255)]);
+                }
+            }
             $this->recompute($request);
         });
+        if ($o = RequestOrigin::isSale($request) ? RequestOrigin::of($request) : null) {
+            NotificationDispatcher::toUser($request->requester_id, 'request', 'success',
+                $request->status === 'SELESAI' ? "{$o['number']}: semua barang sudah dikirim" : "{$o['number']}: sebagian barang sudah dikirim",
+                "NPBG {$f->no_npbg} dikirim ke {$o['customer']}.", "/sales-orders/{$o['id']}");
+
+            return $request;
+        }
         NotificationDispatcher::toUser($request->requester_id, 'request', 'success',
             $request->status === 'SELESAI' ? "Request {$request->number} selesai" : "Request {$request->number}: sebagian sudah diserahkan",
             $request->status === 'SELESAI' ? 'Semua barang sudah diserahkan.' : 'Sisa barang masih diproses.', "/item-requests/{$request->id}");
@@ -711,7 +736,7 @@ class ItemRequestFulfillmentService
 
         $preparing = $request->status === 'DISIAPKAN' && $request->fulfillments()->where('status', 'DISIAPKAN')->exists();
 
-        return self::describe($lines, $request->status === 'SIAP_DISERAHKAN', $request->status, $preparing);
+        return RequestOrigin::worded($request, self::describe($lines, $request->status === 'SIAP_DISERAHKAN', $request->status, $preparing));
     }
 
     /** The same for one line (the Status column of the Item table). */
@@ -721,7 +746,7 @@ class ItemRequestFulfillmentService
             return ItemRequestApprovalService::label($code);
         }
 
-        return self::describe(collect([$l]), $code === 'SIAP_DISERAHKAN', $code, $code === 'DISIAPKAN' && self::pending($l) > 0);
+        return RequestOrigin::worded($request, self::describe(collect([$l]), $code === 'SIAP_DISERAHKAN', $code, $code === 'DISIAPKAN' && self::pending($l) > 0));
     }
 
     /** @param  \Illuminate\Support\Collection<int, ItemRequestLine>  $lines */

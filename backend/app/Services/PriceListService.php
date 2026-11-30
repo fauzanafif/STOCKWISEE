@@ -60,6 +60,14 @@ class PriceListService
             throw ValidationException::withMessages(['status' => 'Status harus Draft atau Active. Arsipkan lewat tombol Deactivate.']);
         }
         $ratio = $this->unitRatio($item, (int) $data['unit_id']);
+        // no fixed conversion of the item: the vendor's stated content (from the PI) is kept with the price
+        if ($ratio === null && ($data['stated_ratio'] ?? null) !== null && bccomp(UomConverter::dec($data['stated_ratio']), '0', 6) > 0) {
+            $ratio = UomConverter::roundDec($data['stated_ratio'], 6);
+        }
+        if ($ratio === null && ! ReceiptConversion::ready()) {
+            // the column takes no empty ratio until the migration has run
+            throw ValidationException::withMessages(['unit_id' => 'Harga per satuan yang isinya berubah-ubah belum bisa disimpan: migrasi variable UOM belum dijalankan.']);
+        }
         [$type, $ppn] = self::tax($data['price_type'] ?? null, $data['ppn_rate'] ?? null);
 
         $values = [
@@ -171,7 +179,7 @@ class PriceListService
     /**
      * The matrix: a page of Master Items (with or without prices) and the vendor columns, each crossing
      * the item's best current price at that vendor (Active first, then Draft, then Expired; the
-     * smallest minimum quantity; the lowest price). Only the prices of this page are read.
+     * Direktur's pick; the smallest minimum quantity; the lowest price). Only the prices of this page are read.
      *
      * @param  array{search?:?string, category?:?string, vendor_ids?:array<int>, status?:?string, per_page?:int, page?:int}  $f
      */
@@ -185,7 +193,11 @@ class PriceListService
 
         $ids = collect($items->items())->pluck('id');
         $prices = VendorPrice::current()->whereIn('item_id', $ids)->when($vendorIds, fn ($q) => $q->whereIn('vendor_id', $vendorIds))
-            ->with(['unit:id,code', 'item:id,unit_id'])->get();
+            ->with(['unit', 'updater:id,name'])->get();
+        // the page's items, with their unit, are here already
+        $byId = collect($items->items())->keyBy('id');
+        $prices->each(fn (VendorPrice $p) => $p->setRelation('item', $byId->get($p->item_id)));
+        $this->loadNotes($prices);
 
         $vendors = Vendor::query()->whereIn('id', $vendorIds ?: $prices->pluck('vendor_id')->unique()->all())
             ->orderBy('name')->get(['id', 'name', 'code']);
@@ -194,18 +206,23 @@ class PriceListService
         $rows = collect($items->items())->map(function (Item $item) use ($prices, $rank) {
             $mine = $prices->where('item_id', $item->id);
             $cells = $mine->groupBy('vendor_id')->map(function (Collection $list) use ($rank) {
-                $best = $list->sortBy(fn (VendorPrice $p) => [$rank[$p->effectiveStatus()] ?? 9, (float) $p->min_qty, (float) $p->price])->first();
+                $best = $list->sortBy(fn (VendorPrice $p) => [$rank[$p->effectiveStatus()] ?? 9, $p->is_preferred ? 0 : 1, (float) $p->min_qty, (float) $p->price])->first();
 
                 return $this->cell($best) + ['tiers' => $list->count()];
             });
-            // the cheapest valid (Active) price of the row, by the item's own unit
+            // the cheapest valid (Active) price of the row: by the item's own unit; a unit whose content varies (KG) only
+            // compares with the same unit, so a row that mixes them has no lowest
             $active = $mine->filter(fn (VendorPrice $p) => $p->effectiveStatus() === VendorPrice::ACTIVE && ! $p->needsReview());
-            $lowest = $active->sortBy(fn (VendorPrice $p) => (float) $p->price / max((float) $p->unit_ratio, 0.000001))->first();
+            $kinds = $active->map(fn (VendorPrice $p) => $this->variable($p) ? "unit:{$p->unit_id}" : 'base')->unique();
+            $comparable = $kinds->count() <= 1;
+            $lowest = ! $comparable ? null : $active->sortBy(fn (VendorPrice $p) => $this->variable($p) ? (float) $p->price : (float) $p->price / max((float) $p->unit_ratio, 0.000001))->first();
 
             return [
                 'item' => ['id' => $item->id, 'code' => $item->code, 'description' => $item->description, 'unit' => $item->unit?->code, 'category' => $item->accurate_category_induk],
                 'cells' => (object) $cells->all(),
                 'lowest_price_id' => $lowest?->id,
+                // false: the vendors sell it in units that cannot be compared (KG against PCS)
+                'comparable' => $comparable,
                 'price_count' => $mine->count(),
             ];
         })->values();
@@ -238,8 +255,11 @@ class PriceListService
             ->select('vendor_prices.*')
             ->with(['item:id,code,description,unit_id', 'vendor:id,name', 'unit:id,code', 'updater:id,name', 'draft:id,number'])
             ->when($f['search'] ?? null, function ($q, $s) {
-                $like = '%'.trim($s).'%';
-                $q->where(fn ($w) => $w->where('items.code', 'like', $like)->orWhere('items.description', 'like', $like)->orWhere('vendors.name', 'like', $like));
+                foreach (\App\Support\LooseSearch::words($s) as $w) {
+                    $like = "%{$w}%";
+                    $q->where(fn ($x) => $x->where('items.code', 'like', $like)->orWhereLoose('items.description', $w)->orWhere('vendors.name', 'like', $like)
+                        ->orWhereIn('items.id', \App\Models\ItemAlias::itemIds($w)));
+                }
             })
             ->when($f['category'] ?? null, fn ($q, $c) => $q->where('items.accurate_category_induk', $c))
             ->when($f['vendor_id'] ?? null, fn ($q, $v) => $q->where('vendor_prices.vendor_id', (int) $v))
@@ -259,22 +279,58 @@ class PriceListService
      */
     public function reference(array $itemIds): array
     {
-        return VendorPrice::current()->whereIn('item_id', array_slice(array_map('intval', $itemIds), 0, 500))
-            ->with(['vendor:id,name', 'unit:id,code', 'item:id,unit_id'])->orderBy('price')->get()
-            ->groupBy('item_id')->map(fn (Collection $list) => $list->map(fn (VendorPrice $p) => $this->cell($p) + ['vendor_id' => $p->vendor_id, 'vendor' => $p->vendor?->name])->values()->all())
-            ->all();
+        $prices = VendorPrice::current()->whereIn('item_id', array_slice(array_map('intval', $itemIds), 0, 500))
+            ->with(['vendor:id,name', 'unit', 'item:id,code,unit_id', 'item.unit:id,code'])->orderBy('price')->get();
+        $updates = self::lastUpdates($prices->pluck('item_id')->unique()->values()->all(), $prices->pluck('vendor_id')->unique()->values()->all());
+
+        return $prices->groupBy('item_id')->map(fn (Collection $list) => $list->map(fn (VendorPrice $p) => $this->cell($p) + ['vendor_id' => $p->vendor_id, 'vendor' => $p->vendor?->name,
+            'updates' => $updates["{$p->item_id}:{$p->vendor_id}"] ?? []])->values()->all())->all();
+    }
+
+    /**
+     * The last 3 price updates per item and vendor, newest first ("item:vendor"): a new price, a changed one, a draft
+     * made active, or the same price approved again in a PI. Other edits (lead time, notes) are not a price update.
+     *
+     * @param  array<int>  $itemIds
+     * @param  array<int>  $vendorIds
+     * @return array<string, list<array{price:float, unit:?string, at:?string, by:?string, note:?string}>>
+     */
+    public static function lastUpdates(array $itemIds, array $vendorIds): array
+    {
+        if ($itemIds === [] || $vendorIds === []) {
+            return [];
+        }
+        $out = [];
+        $rows = VendorPriceHistory::query()->leftJoin('vendor_prices as p', 'p.id', '=', 'vendor_price_histories.vendor_price_id')
+            ->leftJoin('units as u', 'u.id', '=', 'p.unit_id')
+            ->whereIn('vendor_price_histories.item_id', $itemIds)->whereIn('vendor_price_histories.vendor_id', $vendorIds)
+            ->whereIn('action', ['CREATE', 'UPDATE', 'RESTORE'])->where('new_status', VendorPrice::ACTIVE)->whereNotNull('new_price')
+            ->orderByDesc('vendor_price_histories.id')
+            ->get(['vendor_price_histories.*', 'u.code as unit_code']);
+        foreach ($rows as $h) {
+            $key = "{$h->item_id}:{$h->vendor_id}";
+            $update = $h->old_price === null || (float) $h->old_price !== (float) $h->new_price || $h->old_status !== VendorPrice::ACTIVE
+                || str_starts_with((string) $h->note, PriceListDraftService::PRICE_NOTE);
+            if ($update && count($out[$key] ?? []) < 3) {
+                $out[$key][] = ['price' => (float) $h->new_price, 'unit' => $h->unit_code, 'by' => $h->user_name, 'note' => $h->note,
+                    'at' => $h->created_at?->copy()->timezone(config('app.timezone'))->toIso8601String()];
+            }
+        }
+
+        return $out;
     }
 
     /** A price as the screens read it. */
     public function row(VendorPrice $p): array
     {
-        $p->loadMissing(['item:id,code,description,unit_id', 'item.unit:id,code', 'vendor:id,name', 'unit:id,code', 'updater:id,name', 'draft:id,number']);
+        $p->loadMissing(['item:id,code,description,unit_id', 'item.unit:id,code', 'vendor:id,name', 'unit', 'updater:id,name', 'draft:id,number']);
+
+        $this->loadNotes([$p]);
 
         return $this->cell($p) + [
             'item_id' => $p->item_id, 'item_code' => $p->item?->code, 'item_name' => $p->item?->description, 'base_unit' => $p->item?->unit?->code,
-            'vendor_id' => $p->vendor_id, 'vendor' => $p->vendor?->name, 'unit_id' => $p->unit_id, 'unit_ratio' => (float) $p->unit_ratio,
+            'vendor_id' => $p->vendor_id, 'vendor' => $p->vendor?->name, 'unit_id' => $p->unit_id, 'unit_ratio' => $this->variable($p) ? null : (float) $p->unit_ratio,
             'valid_from' => $p->valid_from?->toDateString(), 'stored_status' => $p->status, 'notes' => $p->notes,
-            'updated_at' => $p->updated_at?->toIso8601String(), 'updated_by' => $p->updater?->name,
             'vendor_ref' => $p->vendor_ref,
             // the PI document the price came from (Draft Purchase Information)
             'pi' => $p->price_list_draft_id ? ['id' => $p->price_list_draft_id, 'number' => $p->draft?->number] : null,
@@ -284,7 +340,7 @@ class PriceListService
     /** The units an item can be bought in (its own, the ones set for it, the fixed ones of its category). */
     public function units(Item $item): array
     {
-        return $this->uom->orderUnits($item);
+        return $this->uom->purchaseUnits($item);
     }
 
     private function cell(VendorPrice $p): array
@@ -294,9 +350,48 @@ class PriceListService
             'lead_time_days' => $p->lead_time_days, 'valid_until' => $p->valid_until?->toDateString(), 'status' => $p->effectiveStatus(),
             'price_type' => $p->price_type, 'ppn_rate' => $p->ppn_rate === null ? null : (float) $p->ppn_rate, 'final_price' => $p->finalPrice(),
             'missing' => $p->missing(),
+            // the Direktur's pick for the item (approved Draft PI): the vendor a PO takes by default
+            'preferred' => (bool) ($p->is_preferred ?? false),
             // the item's base unit changed since the price was kept: its unit ratio needs a look
             'needs_review' => $p->needsReview(),
+            'stock_unit' => $p->item?->unit?->code,
+            // FIXED (a ratio), VARIABLE (counted at receipt), UNKNOWN (to be reviewed)
+            'conversion' => $p->needsReview() ? UomConverter::UNKNOWN : ($this->variable($p) ? UomConverter::VARIABLE : UomConverter::FIXED),
+            'updated_at' => $p->updated_at?->toIso8601String(), 'updated_by' => $p->relationLoaded('updater') ? $p->updater?->name : null,
+            // the vendor's note on this price, who wrote it and when
+            'note' => filled($p->notes) ? ['text' => $p->notes] + ($this->noteBy[$p->id] ?? ['by' => null, 'at' => null]) : null,
         ];
+    }
+
+    /** @var array<int, array{by:?string, at:?string}> price id => who wrote its note, and when */
+    private array $noteBy = [];
+
+    /** Who wrote the note of each price, and when: from its history. */
+    private function loadNotes(iterable $prices): void
+    {
+        $ids = collect($prices)->filter(fn (VendorPrice $p) => filled($p->notes))->pluck('id');
+        if ($ids->isEmpty()) {
+            return;
+        }
+        foreach (VendorPriceHistory::whereIn('vendor_price_id', $ids)->orderBy('id')->get(['vendor_price_id', 'action', 'changes', 'user_name', 'created_at']) as $h) {
+            if ($h->action === 'CREATE' || isset($h->changes['notes'])) {
+                $this->noteBy[$h->vendor_price_id] = ['by' => $h->user_name, 'at' => $h->created_at?->toIso8601String()];
+            }
+        }
+    }
+
+    /** @var array<string, bool> */
+    private array $variable = [];
+
+    /** Is this price per a unit whose content varies (its receipts are counted)? */
+    private function variable(VendorPrice $p): bool
+    {
+        $item = $p->item;
+        if (! $item || (int) $item->unit_id === (int) $p->unit_id) {
+            return false;
+        }
+
+        return $this->variable["{$item->id}:{$p->unit_id}"] ??= $this->uom->mode($item, $p->unit) === UomConverter::VARIABLE;
     }
 
     /** The Master Items of the matrix, with the filters; the status filter reads the prices (at the chosen vendors). */
@@ -319,10 +414,7 @@ class PriceListService
         $status = strtoupper((string) ($f['status'] ?? ''));
 
         return Item::query()->where('items.is_active', true)
-            ->when($f['search'] ?? null, function ($q, $s) {
-                $like = '%'.trim($s).'%';
-                $q->where(fn ($w) => $w->where('items.code', 'like', $like)->orWhere('items.description', 'like', $like));
-            })
+            ->named($f['search'] ?? null)
             ->when($f['category'] ?? null, fn ($q, $c) => $q->where('items.accurate_category_induk', $c))
             ->when($status === 'NONE', fn ($q) => $q->whereNotExists($priced(null)))
             ->when($status === 'PRICED', fn ($q) => $q->whereExists($priced(null)))
@@ -331,13 +423,20 @@ class PriceListService
             ->when($vendorIds && $status === '', fn ($q) => $q->whereExists($priced(null)));
     }
 
-    /** The ratio of this purchase unit to the item's own unit, by the UOM rules; a unit outside them is refused. */
-    private function unitRatio(Item $item, int $unitId): string
+    /** The ratio of this purchase unit to the item's own unit, by the UOM rules; none when its content varies (counted at receipt); a unit outside them is refused. */
+    private function unitRatio(Item $item, int $unitId): ?string
     {
         if (! $item->unit_id) {
             throw ValidationException::withMessages(['unit_id' => 'Item ini belum punya satuan dasar. Atur satuannya di menu UOM dulu.']);
         }
-        $unit = collect($this->uom->orderUnits($item))->firstWhere('unit_id', $unitId);
+        $unit = collect($this->uom->purchaseUnits($item))->firstWhere('unit_id', $unitId);
+        if ($unit && $unit['mode'] === UomConverter::VARIABLE) {
+            if (ReceiptConversion::ready()) {
+                return null;
+            }
+            // before the migration a price needs a ratio: the one of Master UOM, if any
+            $unit = collect($this->uom->orderUnits($item))->firstWhere('unit_id', $unitId);
+        }
         if (! $unit) {
             $code = Unit::whereKey($unitId)->value('code') ?? 'Satuan ini';
             throw ValidationException::withMessages(['unit_id' => "{$code} bukan satuan beli item ini. Pilih satuan yang ada, atau tambahkan konversinya di menu UOM."]);

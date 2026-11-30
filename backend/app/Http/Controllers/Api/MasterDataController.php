@@ -86,18 +86,49 @@ class MasterDataController extends Controller
     public function customers(Request $request): JsonResponse
     {
         $query = Customer::query()->orderBy('name');
-        if ($s = $request->string('search')->trim()->value()) {
+        $request->whenFilled('is_active', fn ($v) => $query->where('is_active', filter_var($v, FILTER_VALIDATE_BOOL)));
+        foreach (\App\Support\LooseSearch::words($request->string('search')->value()) as $s) {
             $query->where('name', 'like', "%{$s}%");
         }
 
-        return response()->json(['data' => $query->limit(100)->get(['id', 'name', 'code', 'is_active'])]);
+        $cols = ['id', 'name', 'code', 'is_active'];
+        if (\App\Support\SchemaCache::hasColumn('customers', 'tax_no')) {
+            array_push($cols, 'address', 'phone', 'email', 'tax_no');
+        }
+
+        return response()->json(['data' => $query->limit(min(2000, max(1, (int) $request->integer('limit', 100))))->get($cols)]);
+    }
+
+    public function storeCustomer(Request $request): JsonResponse
+    {
+        return response()->json(['data' => Customer::create($this->customerInput($request, null) + ['is_active' => true])], 201);
+    }
+
+    public function updateCustomer(Request $request, Customer $customer): JsonResponse
+    {
+        $customer->update($this->customerInput($request, $customer));
+
+        return response()->json(['data' => $customer->refresh()]);
+    }
+
+    private function customerInput(Request $request, ?Customer $customer): array
+    {
+        return $request->validate([
+            'name' => [$customer ? 'sometimes' : 'required', 'string', 'max:200', \Illuminate\Validation\Rule::unique('customers', 'name')->ignore($customer?->id)],
+            'code' => ['sometimes', 'nullable', 'string', 'max:30'],
+            'address' => ['sometimes', 'nullable', 'string', 'max:255'],
+            'phone' => ['sometimes', 'nullable', 'string', 'max:40'],
+            'email' => ['sometimes', 'nullable', 'email', 'max:150'],
+            'tax_no' => ['sometimes', 'nullable', 'string', 'max:40'],
+            'is_active' => ['sometimes', 'boolean'],
+        ], ['name.unique' => 'Nama pelanggan ini sudah ada.']);
     }
 
     public function projects(Request $request): JsonResponse
     {
         $query = Project::query()->with('customer:id,name')->orderBy('name');
         $request->whenFilled('customer_id', fn ($v) => $query->where('customer_id', $v));
-        if ($s = $request->string('search')->trim()->value()) {
+        foreach (\App\Support\LooseSearch::words($request->string('search')->value()) as $s) {
             $query->where('name', 'like', "%{$s}%");
         }
 
@@ -115,8 +146,8 @@ class MasterDataController extends Controller
     {
         $query = Asset::query()->orderBy('code');
         $request->whenFilled('site_id', fn ($v) => $query->where('site_id', $v));
-        if ($s = $request->string('search')->trim()->value()) {
-            $query->where('code', 'like', "%{$s}%")->orWhere('name', 'like', "%{$s}%");
+        foreach (\App\Support\LooseSearch::words($request->string('search')->value()) as $s) {
+            $query->where(fn ($q) => $q->where('code', 'like', "%{$s}%")->orWhere('name', 'like', "%{$s}%"));
         }
 
         return response()->json(['data' => $query->limit(100)->get(['id', 'code', 'name', 'asset_type', 'brand_model', 'site_id'])]);
@@ -126,7 +157,7 @@ class MasterDataController extends Controller
     {
         $query = SerialUnit::query()->orderBy('serial_no');
         $request->whenFilled('kind', fn ($v) => $query->where('kind', strtoupper((string) $v)));
-        if ($s = $request->string('search')->trim()->value()) {
+        foreach (\App\Support\LooseSearch::words($request->string('search')->value()) as $s) {
             $query->where('serial_no', 'like', "%{$s}%");
         }
 

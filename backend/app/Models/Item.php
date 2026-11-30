@@ -115,6 +115,49 @@ class Item extends Model
     }
 
     /**
+     * The items a typed text names: every word in the code, the description or one of the item's other names
+     * (technical, vendor, warehouse), in any order.
+     */
+    public function scopeNamed($query, ?string $term)
+    {
+        foreach (\App\Support\LooseSearch::words($term) as $w) {
+            $query->where(fn ($q) => $q->where('items.code', 'like', "%{$w}%")->orWhereLoose('items.description', $w)->orWhereIn('items.id', ItemAlias::itemIds($w)));
+        }
+
+        return $query;
+    }
+
+    /**
+     * A picker's search, as flexible as the Master Barang's: the Smart Search (typos, sizes written any way,
+     * synonyms) plus everything the word search finds (code / name / aliases anywhere), best match first.
+     * Narrowed to the right items and cut to the first `$limit` rows by the caller.
+     */
+    public function scopeSmartNamed($query, ?string $term)
+    {
+        $term = trim((string) $term);
+        if ($term === '') {
+            return $query;
+        }
+        $matches = app(\App\Services\Search\ItemSmartSearch::class)->search($term);
+        foreach (static::query()->named($term)->limit(2000)->pluck('id') as $id) {
+            $matches[(int) $id] ??= ['score' => 250];
+        }
+        // nothing found and letters run into numbers ("bearing32207", "6205zz"): try them apart
+        $apart = trim(preg_replace('/(?<=[A-Za-z])(?=\d)|(?<=\d)(?=[A-Za-z]{2,})/', ' ', $term));
+        if ($matches === [] && $apart !== $term) {
+            return $query->smartNamed($apart);
+        }
+        uasort($matches, fn ($a, $b) => $b['score'] <=> $a['score']);
+        $ranked = array_slice(array_keys($matches), 0, 1000);
+        if ($ranked === []) {
+            return $query->whereRaw('1 = 0');
+        }
+
+        return $query->whereIn('items.id', $ranked)
+            ->orderByRaw('CASE items.id '.implode(' ', array_map(fn ($id, $i) => 'WHEN '.(int) $id.' THEN '.$i, $ranked, array_keys($ranked))).' ELSE '.count($ranked).' END');
+    }
+
+    /**
      * Master Barang search/filter query — shared by ItemController::index()
      * (paginated list) and ExportController (streamed export), so "export
      * hasil filter" always matches exactly what the Items table is showing.
@@ -135,8 +178,7 @@ class Item extends Model
         if ($search !== '' && $request->string('search_mode')->value() !== 'exact') {
             $matches = $smart->search($search);
             // never fewer than before: what the old search found stays found
-            $old = static::query()->where(fn ($q) => $q->where('items.code', 'like', "%{$search}%")->orWhereLoose('items.description', $search))
-                ->limit(2000)->pluck('id');
+            $old = static::query()->named($search)->limit(2000)->pluck('id');
             foreach ($old as $id) {
                 $matches[(int) $id] ??= ['score' => 250, 'label' => 'WORDS', 'brand' => $smart->brandOf((int) $id)];
             }

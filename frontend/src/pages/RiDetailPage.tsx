@@ -1,4 +1,7 @@
+import { useState } from 'react'
+import { usePrices } from '@/auth/prices'
 import { Link, useParams } from 'react-router-dom'
+import { ConversionHistoryModal } from '@/components/ReceiptCount'
 import { FileText, Undo2 } from 'lucide-react'
 import { useAuth } from '@/auth/AuthContext'
 import { Button } from '@/components/ui/button'
@@ -24,23 +27,28 @@ function fmtMoney(v: number | null) {
 }
 
 /** What a line received in another unit made in stock ("= 30 PCS in stock"). */
-function inStock(l: { kuantitas: number | null; unit_ratio?: number; base_satuan?: string | null }) {
+function inStock(l: { kuantitas: number | null; unit_ratio?: number; base_satuan?: string | null; stock_qty?: number | null; conversion_mode?: string | null }) {
   if (!l.base_satuan || l.kuantitas == null) return null
-  return `= ${(Math.round(Number(l.kuantitas) * Number(l.unit_ratio ?? 1) * 100) / 100).toLocaleString('id-ID')} ${l.base_satuan} in stock`
+  const qty = l.stock_qty ?? Math.round(Number(l.kuantitas) * Number(l.unit_ratio ?? 1) * 100) / 100
+  return `= ${Number(qty).toLocaleString('id-ID')} ${l.base_satuan} in stock${l.conversion_mode && l.conversion_mode !== 'FIXED' ? ' (counted)' : ''}`
 }
+
+const MODE: Record<string, string> = { FIXED: 'Fixed ratio', VARIABLE: 'Counted: the content varies', MANUAL: 'Counted by hand' }
 
 export function RiDetailPage() {
   const { id } = useParams()
   const riId = Number(id)
   const { data: ri, isLoading } = useRi(riId)
   const { hasPermission } = useAuth()
+  const { purchase } = usePrices()
+  const [history, setHistory] = useState(false)
 
   if (isLoading || !ri) return <div className="space-y-4"><BackLink to="/ri" label="Receipt List" /><DetailFallback loading={isLoading} /></div>
 
   const many = (ri.lines?.length ?? 0) > 1
-  const poLink = ri.source_po
+  const poLink = ri.source_po && hasPermission('po.view')
     ? <Link to={`/purchase-orders/${ri.source_po.purchase_order_id}`} className=" text-primary hover:underline">{ri.source_po.number ?? ri.no_po ?? '—'}</Link>
-    : ri.no_po ?? null
+    : ri.source_po?.number ?? ri.no_po ?? null
 
   return (
     <DocPage
@@ -89,14 +97,14 @@ export function RiDetailPage() {
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
               <thead className="whitespace-nowrap border-b bg-muted/50 text-left">
-                <tr><th className="px-4 py-2.5">Item</th><th className="px-3 py-2.5 text-right">Quantity</th><th className="px-3 py-2.5 text-right">Price</th><th className="px-3 py-2.5">Serial No.</th><th className="px-3 py-2.5">Purchase Request</th><th className="px-3 py-2.5">Photo</th></tr>
+                <tr><th className="px-4 py-2.5">Item</th><th className="px-3 py-2.5 text-right">Quantity</th>{purchase && <th className="px-3 py-2.5 text-right">Price</th>}<th className="px-3 py-2.5">Serial No.</th><th className="px-3 py-2.5">Purchase Request</th><th className="px-3 py-2.5">Photo</th></tr>
               </thead>
               <tbody className="divide-y">
                 {ri.lines!.map((l) => (
                   <tr key={l.id} className={l.id === ri.id ? 'bg-primary/5' : undefined}>
                     <td className="px-4 py-2.5"><div className="font-medium">{l.deskripsi_barang}</div><div className="text-[13px] text-muted-foreground">{l.kode_barang ?? ''}</div></td>
                     <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums">{l.kuantitas ?? ''} {l.satuan ?? ''}{inStock(l) && <div className="text-xs text-muted-foreground">{inStock(l)}</div>}</td>
-                    <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums">{fmtMoney(l.harga_satuan)}</td>
+                    {purchase && <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums">{fmtMoney(l.harga_satuan)}</td>}
                     <td className="px-3 py-2.5"><RiSerialList riId={ri.id} text={l.no_seri} item={l.deskripsi_barang} /></td>
                     <td className="px-3 py-2.5 text-[13px]">{l.no_ppb ?? ''}</td>
                     <td className="px-3 py-2.5"><div className="flex gap-1.5">{(l.photos ?? []).map((slot) => <div key={slot} className="w-12"><RiPhoto id={l.id} slot={slot} /></div>)}</div></td>
@@ -115,7 +123,7 @@ export function RiDetailPage() {
             </div>
             <dl className="grid shrink-0 grid-cols-2 gap-6 text-right">
               <div><dt className="text-xs text-muted-foreground">Quantity</dt><dd className="text-lg font-semibold tabular-nums">{ri.kuantitas ?? '—'} <span className="text-xs font-normal text-muted-foreground">{ri.satuan ?? ''}</span>{inStock(ri) && <div className="text-xs font-normal text-muted-foreground">{inStock(ri)}</div>}</dd></div>
-              <div><dt className="text-xs text-muted-foreground">Unit price</dt><dd className="text-lg font-semibold tabular-nums">{fmtMoney(ri.harga_satuan)}</dd></div>
+              {purchase && <div><dt className="text-xs text-muted-foreground">Unit price</dt><dd className="text-lg font-semibold tabular-nums">{fmtMoney(ri.harga_satuan)}</dd></div>}
             </dl>
           </div>
           <div className="mt-4 border-t pt-3">
@@ -127,6 +135,26 @@ export function RiDetailPage() {
           </div>
         </DocSection>
       )}
+
+      {ri.base_satuan && ri.conversion_mode && (
+        <DocSection title="Actual conversion" actions={ri.item_id && ri.satuan && ri.conversion_mode !== 'FIXED' ? <Button size="sm" variant="outline" onClick={() => setHistory(true)}>Earlier receipts</Button> : undefined}>
+          <FieldGrid items={[
+            { label: 'Received', value: `${Number(ri.kuantitas).toLocaleString('id-ID')} ${ri.satuan ?? ''}` },
+            { label: 'Into stock', value: `${Number(ri.stock_qty ?? 0).toLocaleString('id-ID')} ${ri.base_satuan}` },
+            { label: 'Actual ratio', value: `${Number(ri.unit_ratio ?? 0).toLocaleString('id-ID', { maximumFractionDigits: 4 })} ${ri.base_satuan}/${ri.satuan ?? ''}` },
+            { label: 'How', value: MODE[ri.conversion_mode] },
+            { label: 'Entered by', value: ri.recorded_by ? `${ri.recorded_by.name ?? '-'}${ri.recorded_by.at ? ` · ${new Date(ri.recorded_by.at).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' })}` : ''}` : null },
+            { label: 'Count note', value: ri.conversion_note ?? null },
+          ]} />
+          {(ri.packages?.length ?? 0) > 0 && (
+            <table className="mt-3 w-full max-w-md text-sm">
+              <thead className="text-left text-xs text-muted-foreground"><tr><th className="py-1 font-medium">Package</th><th className="py-1 text-right font-medium">{ri.satuan}</th><th className="py-1 text-right font-medium">{ri.base_satuan}</th></tr></thead>
+              <tbody className="divide-y border-y tabular-nums">{ri.packages!.map((p) => <tr key={p.seq}><td className="py-1">{p.seq}{p.note ? <span className="text-xs text-muted-foreground"> · {p.note}</span> : null}</td><td className="py-1 text-right">{p.qty.toLocaleString('id-ID')}</td><td className="py-1 text-right">{p.counted.toLocaleString('id-ID')}</td></tr>)}</tbody>
+            </table>
+          )}
+        </DocSection>
+      )}
+      {history && ri.item_id && ri.satuan && <ConversionHistoryModal itemId={ri.item_id} unit={ri.satuan} title={ri.deskripsi_barang ?? ''} onClose={() => setHistory(false)} />}
 
       <DocSection title="Remarks">
         <div className="whitespace-pre-wrap"><DocText text={ri.keterangan} /></div>

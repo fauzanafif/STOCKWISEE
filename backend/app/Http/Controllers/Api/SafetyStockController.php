@@ -25,7 +25,7 @@ class SafetyStockController extends Controller
         if ($request->filled('needs_review')) {
             $query->where('needs_review', $request->boolean('needs_review'));
         }
-        if ($s = $request->string('search')->trim()->value()) {
+        foreach (\App\Support\LooseSearch::words($request->string('search')->value()) as $s) {
             $query->whereHas('item', fn ($q) => $q->where('code', 'like', "%{$s}%")->orWhereLoose('description', $s));
         }
 

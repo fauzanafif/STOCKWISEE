@@ -104,6 +104,16 @@ class PriceListDraftController extends Controller
         return response()->json(['data' => $this->service->show($draft->refresh())]);
     }
 
+    /** PUT /price-list/drafts/{draft}/items/{item}/unit {unit_id|null, estimate?} — the unit this item is priced in (the vendors' unit) */
+    public function setItemUnit(Request $request, int $id, int $item): JsonResponse
+    {
+        $draft = $this->draft($id);
+        $f = $request->validate(['unit_id' => ['nullable', 'integer', 'exists:units,id'], 'estimate' => ['nullable', 'numeric', 'gt:0', 'max:999999999']]);
+        $this->service->setItemUnit($request->user(), $draft, $item, isset($f['unit_id']) ? (int) $f['unit_id'] : null, $f['estimate'] ?? null);
+
+        return response()->json(['data' => $this->service->show($draft->refresh())]);
+    }
+
     public function removeVendor(int $id, int $vendor): JsonResponse
     {
         $draft = $this->draft($id);
@@ -116,8 +126,24 @@ class PriceListDraftController extends Controller
     public function setCell(Request $request, int $id): JsonResponse
     {
         $draft = $this->draft($id);
-        $f = $request->validate(['item_id' => ['required', 'integer'], 'vendor_id' => ['required', 'integer'], 'price' => ['nullable', 'numeric', 'max:9999999999999999']]);
-        $this->service->setCell($request->user(), $draft, (int) $f['item_id'], (int) $f['vendor_id'], $f['price'] ?? null);
+        $f = $request->validate(['item_id' => ['required', 'integer'], 'vendor_id' => ['required', 'integer'], 'price' => ['nullable', 'numeric', 'max:9999999999999999'],
+            // the vendor's unit of this crossing (null = the item's unit in the draft); not sent = kept
+            'unit_id' => ['sometimes', 'nullable', 'integer', 'exists:units,id'],
+            // 1 vendor unit = this many stock units, as the vendor says it (null clears; not sent = kept)
+            'ratio' => ['sometimes', 'nullable', 'numeric', 'gt:0', 'max:999999999']]);
+        $this->service->setCell($request->user(), $draft, (int) $f['item_id'], (int) $f['vendor_id'], $f['price'] ?? null,
+            $request->exists('unit_id') ? (($f['unit_id'] ?? null) === null ? null : (int) $f['unit_id']) : false,
+            $request->exists('ratio') ? ($f['ratio'] ?? null) : false);
+
+        return response()->json(['data' => ['ok' => true]]);
+    }
+
+    /** PUT /price-list/drafts/{draft}/notes {item_id, vendor_id, note} — the note of one crossing (empty clears it) */
+    public function setNote(Request $request, int $id): JsonResponse
+    {
+        $draft = $this->draft($id);
+        $f = $request->validate(['item_id' => ['required', 'integer'], 'vendor_id' => ['required', 'integer'], 'note' => ['nullable', 'string', 'max:500']]);
+        $this->service->setNote($request->user(), $draft, (int) $f['item_id'], (int) $f['vendor_id'], $f['note'] ?? null);
 
         return response()->json(['data' => ['ok' => true]]);
     }
@@ -136,14 +162,41 @@ class PriceListDraftController extends Controller
         return response()->json(['data' => $this->service->show($draft->refresh())]);
     }
 
-    /** POST /price-list/drafts/{draft}/finish — "Set Harga" */
-    public function finish(Request $request, int $id): JsonResponse
+    /** POST /price-list/drafts/{draft}/submit (old: /finish) — Purchasing sends the draft to the Direktur */
+    public function submit(Request $request, int $id): JsonResponse
     {
         $draft = $this->draft($id);
         $note = $request->validate(['note' => ['nullable', 'string', 'max:500']])['note'] ?? null;
-        $draft = $this->service->finish($request->user(), $draft, $note);
 
-        return response()->json(['data' => $this->service->show($draft)]);
+        return response()->json(['data' => $this->service->show($this->service->submit($request->user(), $draft, $note))]);
+    }
+
+    /** PUT /price-list/drafts/{draft}/choice {item_id, vendor_id} — the Direktur's pick of one item */
+    public function choose(Request $request, int $id): JsonResponse
+    {
+        $draft = $this->draft($id);
+        $f = $request->validate(['item_id' => ['required', 'integer'], 'vendor_id' => ['required', 'integer']]);
+        $this->service->choose($request->user(), $draft, (int) $f['item_id'], (int) $f['vendor_id']);
+
+        return response()->json(['data' => $this->service->show($draft->refresh())]);
+    }
+
+    /** POST /price-list/drafts/{draft}/approve — the Direktur approves: prices to the Purchase Information */
+    public function approve(Request $request, int $id): JsonResponse
+    {
+        $draft = $this->draft($id);
+        $note = $request->validate(['note' => ['nullable', 'string', 'max:500']])['note'] ?? null;
+
+        return response()->json(['data' => $this->service->show($this->service->approve($request->user(), $draft, $note))]);
+    }
+
+    /** POST /price-list/drafts/{draft}/return {note} — back to Purchasing for changes */
+    public function return(Request $request, int $id): JsonResponse
+    {
+        $draft = $this->draft($id);
+        $note = $request->validate(['note' => ['required', 'string', 'max:500']])['note'];
+
+        return response()->json(['data' => $this->service->show($this->service->returnToPurchasing($request->user(), $draft, $note))]);
     }
 
     public function destroy(int $id): JsonResponse

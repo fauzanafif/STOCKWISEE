@@ -28,7 +28,7 @@ class RoleController extends Controller
     {
         $roles = Role::query()
             ->withCount('users')
-            ->with('permissions:id,slug')
+            ->with(['permissions' => fn ($q) => $q->select('permissions.id', 'slug')->orderBy('slug')])
             ->orderBy('name')
             ->get()
             ->map(fn (Role $role) => $this->row($role));

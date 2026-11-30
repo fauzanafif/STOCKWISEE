@@ -19,6 +19,11 @@ class SchemaCache
         return self::$known["{$table}.{$column}"] ??= Schema::hasTable($table) && Schema::hasColumn($table, $column);
     }
 
+    public static function hasTable(string $table): bool
+    {
+        return self::$known[$table] ??= Schema::hasTable($table);
+    }
+
     /** for the tests, after a migration ran inside one process */
     public static function forget(): void
     {

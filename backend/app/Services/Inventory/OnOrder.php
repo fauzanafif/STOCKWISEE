@@ -51,7 +51,7 @@ class OnOrder
             ->whereNotNull('l.item_id')->whereColumn('l.qty_received', '<', 'l.qty')
             ->whereIn('o.status', [PpbApprovalService::WAITING, 'DRAFT', 'APPROVED', 'SENT', 'DIBELI', 'PARTIAL_RECEIVED'])
             ->whereNotIn('l.line_status', ['CLOSED', 'RECEIVED']);
-        foreach ($only($po, 'l.item_id')->get(['l.item_id', 'l.qty', 'l.qty_received', 'l.unit_id', 'l.unit_ratio', 'o.number', 'o.accurate_po_id']) as $r) {
+        foreach ($only($po, 'l.item_id')->get(['l.id as line_id', 'l.item_id', 'l.qty', 'l.qty_received', 'l.unit_id', 'l.unit_ratio', 'o.number', 'o.accurate_po_id']) as $r) {
             $add((int) $r->item_id, 'po', self::leftInItemUnit($r), "PO {$r->number}");
         }
 
@@ -68,12 +68,22 @@ class OnOrder
         if ($r->accurate_po_id !== null || ! $r->unit_id) {
             return $left;
         }
+        static $units = [], $items = [], $modes = [];
+        $units[$r->unit_id] ??= \App\Models\Unit::find($r->unit_id);
+        $items[$r->item_id] ??= \App\Models\Item::with('unit')->find($r->item_id);
+        $mode = $modes["{$r->item_id}:{$r->unit_id}"] ??= app(\App\Services\UomConverter::class)->mode($items[$r->item_id], $units[$r->unit_id]);
+        if ($mode === \App\Services\UomConverter::VARIABLE) {
+            // a forecast only (never stock): what was requested of it, else what the receipts before made, else not known
+            $asked = \App\Services\ReceiptConversion::ready() ? DB::table('purchase_order_items')->where('id', $r->line_id)->value('requested_base_qty') : null;
+            if ($asked !== null) {
+                return round((float) $asked * $left / max((float) $r->qty, 0.0001), 2);
+            }
+
+            return round($left * (app(\App\Services\ReceiptConversion::class)->history($items[$r->item_id], $units[$r->unit_id])['average'] ?? 0), 2);
+        }
         if ($r->unit_ratio !== null) {
             return (float) \App\Services\UomConverter::baseQty($left, $r->unit_ratio);
         }
-        static $units = [], $items = [];
-        $units[$r->unit_id] ??= \App\Models\Unit::find($r->unit_id);
-        $items[$r->item_id] ??= \App\Models\Item::with('unit')->find($r->item_id);
         try {
             return (float) \App\Services\UomConverter::baseQty($left, app(\App\Services\UomConverter::class)->documentRatio($items[$r->item_id], $units[$r->unit_id]));
         } catch (\Illuminate\Validation\ValidationException) {
@@ -120,7 +130,7 @@ class OnOrder
         $po = $only(DB::table('purchase_order_items as l')->join('purchase_orders as o', 'o.id', '=', 'l.purchase_order_id')
             ->whereNotNull('l.item_id')->whereColumn('l.qty_received', '<', 'l.qty')
             ->whereIn('o.status', self::APPROVED_PO)->where(fn ($w) => $w->whereNull('l.line_status')->orWhereNotIn('l.line_status', ['CLOSED', 'RECEIVED'])), 'l.item_id')
-            ->get(['l.item_id', 'l.qty', 'l.qty_received', 'l.unit_id', 'l.unit_ratio', 'o.number', 'o.accurate_po_id']);
+            ->get(['l.id as line_id', 'l.item_id', 'l.qty', 'l.qty_received', 'l.unit_id', 'l.unit_ratio', 'o.number', 'o.accurate_po_id']);
         foreach ($po as $r) {
             $add((int) $r->item_id, 'po', self::leftInItemUnit($r), "PO {$r->number}");
         }

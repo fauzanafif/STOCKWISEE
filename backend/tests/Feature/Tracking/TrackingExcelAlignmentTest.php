@@ -85,7 +85,7 @@ class TrackingExcelAlignmentTest extends TestCase
         $order = $this->postJson('/api/maintenance-orders', [
             'nopol_raw' => 'w 8747 pd (hino dutro)', 'report_date' => '2025-07-27', 'problem_summary' => 'REKONDISI BAK',
         ])->assertCreated()->json('data');
-        $this->assertMatchesRegularExpression('#^MK/25/VII/\d{3}$#', $order['number']);
+        $this->assertMatchesRegularExpression('#^MK/VII/25/\d{3}$#', $order['number']);
         $this->assertSame('W 8747 PD (HINO DUTRO)', $order['nopol']);
 
         $this->postJson("/api/maintenance-orders/{$order['id']}/subs", [
@@ -106,7 +106,7 @@ class TrackingExcelAlignmentTest extends TestCase
         $mo = $this->postJson('/api/manufacturing-orders', [
             'kind' => 'ASSEMBLY', 'date' => '2025-07-25', 'product_name' => 'CRADLE CARBON STEEL 3x2', 'location' => 'SIG',
         ])->assertCreated()->json('data');
-        $this->assertMatchesRegularExpression('#^MA/25/VII/\d{3}$#', $mo['number']);
+        $this->assertMatchesRegularExpression('#^MA/VII/25/\d{3}$#', $mo['number']);
         $this->assertSame('SIG', $mo['location']);
 
         $sub = $this->postJson("/api/manufacturing-orders/{$mo['id']}/subs", [

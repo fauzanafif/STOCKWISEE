@@ -19,12 +19,12 @@ describe('AppOverview (on the one Dashboard)', () => {
   afterEach(() => { vi.restoreAllMocks(); localStorage.clear() })
 
   it('shows one simple card per feature, in the order of the menu bar, each with one button', async () => {
-    mockApi(['item_request.view', 'npbg.view', 'item.view'])
+    mockApi(['item_request.view', 'npbg.view', 'item.view', 'po.view'])
     renderWithProviders(<AppOverview appKey="inventory" />, { route: '/todo?module=inventory' })
 
     const menu = await screen.findByRole('navigation', { name: 'Menu Inventory' })
     const cards = within(menu).getAllByRole('article')
-    expect(cards.map((c) => c.getAttribute('aria-label'))).toEqual(['Item Request', 'Delivery Order', 'Barang', 'Jasa', 'Kartu Stok', 'Data Quality'])
+    expect(cards.map((c) => c.getAttribute('aria-label'))).toEqual(['Item Request', 'Delivery Order', 'Purchase Order']) // no masters / reports; the POs too
     const dO = within(menu).getByRole('article', { name: 'Delivery Order' })
     expect(within(dO).getAllByRole('link').map((l) => l.textContent)).toEqual(['Delivery Order', 'Open'])
     expect(within(dO).getByRole('link', { name: 'Open' })).toHaveAttribute('href', '/npbg')
@@ -33,7 +33,7 @@ describe('AppOverview (on the one Dashboard)', () => {
     expect(screen.queryByText('todo:request')).not.toBeInTheDocument()
   })
 
-  it('gives an operation card Odoo-style bars by date and its late count', async () => {
+  it('gives an operation card its late count and bars named after the feature', async () => {
     vi.spyOn(api, 'get').mockImplementation((url: string) => {
       if (url === '/api/me') return Promise.resolve({ data: { user: { id: 1, name: 'Budi', roles: ['admin_gudang'], permissions: ['item_request.view', 'item.view'] } } }) as never
       if (url === '/api/reminders') return Promise.resolve({ data: { data: [
@@ -46,16 +46,17 @@ describe('AppOverview (on the one Dashboard)', () => {
     const card = await screen.findByRole('article', { name: 'Item Request' })
     expect(await within(card).findByRole('link', { name: '4 To Process' })).toBeInTheDocument()
     expect(within(card).getByRole('link', { name: '2 Late' })).toBeInTheDocument()
-    expect(within(card).getByRole('img', { name: 'Before: 2, Yesterday: 0, Today: 1, Tomorrow: 1, After: 0' })).toBeInTheDocument()
-    // a page without a module of its own keeps the plain card
-    expect(within(await screen.findByRole('article', { name: 'Barang' })).queryByRole('img')).not.toBeInTheDocument()
+    // its bars: named after the feature, its late part beside it
+    expect(within(card).getByRole('img', { name: 'Item Request: 4, Late: 2' })).toBeInTheDocument()
+    // masters and reports have no card: the Overview is the documents worked on
+    expect(screen.queryByRole('article', { name: 'Barang' })).not.toBeInTheDocument()
   })
 
   it('sticks draggable notes on a card: an open one floats on the board, the card button sticks a new one', async () => {
     const note = { id: 7, anchor: 'inventory:/npbg', layout: { x: 10, y: 20, w: 240, h: 190, open: true }, title: 'Cek DO', body: 'gudang 2',
       checklist: [], color: 'yellow', pinned: false, done: false, done_at: null, remind_at: null, updated_at: null }
     vi.spyOn(api, 'get').mockImplementation((url: string) => {
-      if (url === '/api/me') return Promise.resolve({ data: { user: { id: 1, name: 'Budi', roles: ['admin_gudang'], permissions: ['npbg.view', 'item.view'] } } }) as never
+      if (url === '/api/me') return Promise.resolve({ data: { user: { id: 1, name: 'Budi', roles: ['admin_gudang'], permissions: ['npbg.view', 'item.view', 'item_request.view'] } } }) as never
       if (url === '/api/dashboard-notes') return Promise.resolve({ data: { data: [note], meta: { card_notes: true } } }) as never
       return Promise.resolve({ data: { data: [] } }) as never
     })
@@ -78,8 +79,8 @@ describe('AppOverview (on the one Dashboard)', () => {
     expect(put).toHaveBeenLastCalledWith('/api/dashboard-notes/7', { layout: expect.objectContaining({ open: false }) })
 
     // a card without notes: its button sticks a new one on it
-    await userEvent.click(screen.getByRole('button', { name: 'Add a note to Barang' }))
-    expect(post).toHaveBeenCalledWith('/api/dashboard-notes', expect.objectContaining({ anchor: 'inventory:/items?kind=BARANG', layout: expect.objectContaining({ open: true }) }))
+    await userEvent.click(screen.getByRole('button', { name: 'Add a note to Item Request' }))
+    expect(post).toHaveBeenCalledWith('/api/dashboard-notes', expect.objectContaining({ anchor: 'inventory:/item-requests', layout: expect.objectContaining({ open: true }) }))
   })
 
   it('shows no note buttons while the server cannot stick notes on cards', async () => {

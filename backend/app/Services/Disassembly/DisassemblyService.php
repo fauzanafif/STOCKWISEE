@@ -14,6 +14,7 @@ use App\Models\User;
 use App\Models\Warehouse;
 use App\Services\DocumentNumberService;
 use App\Services\Inventory\StockLedgerService;
+use App\Services\Mrp\ApprovesOrders;
 use App\Services\Mrp\BomService;
 use App\Services\Mrp\MrpQty;
 use App\Services\UomConverter;
@@ -26,8 +27,10 @@ use Illuminate\Validation\ValidationException;
 /**
  * Disassembly Order (unbuild): one finished product taken apart into the components of its active BoM.
  *
- *   DRAFT        editable; the BoM is copied into the order (later BoM changes never reach it)
- *   CONFIRMED    the plan is locked (refused when the source warehouse has not enough free stock); the product is
+ *   DRAFT        editable; the BoM is copied into the order (later BoM changes never reach it), or no BoM at all (its
+ *                components are typed in); components may be added by hand to either
+ *   WAITING      sent to approval: Manager, then Direktur (refused when the source warehouse has not enough free stock)
+ *   CONFIRMED    approved, the plan is locked; the product is
  *                asked from the warehouse with an Item Request
  *   IN_PROGRESS  what came out is recorded per component: GOOD / SCRAP / MISSING — no stock moves
  *   TO_CLOSE     taken apart: the quantity really disassembled is set, every component is accounted for
@@ -41,9 +44,12 @@ use Illuminate\Validation\ValidationException;
  */
 class DisassemblyService
 {
+    use ApprovesOrders;
+
     /** from => allowed next statuses (validated on every transition) */
     public const TRANSITIONS = [
-        'DRAFT' => ['CONFIRMED', 'CANCELLED'],
+        'DRAFT' => ['WAITING', 'CANCELLED'],
+        'WAITING' => ['CONFIRMED', 'DRAFT', 'CANCELLED'],
         'CONFIRMED' => ['IN_PROGRESS', 'CANCELLED'],
         'IN_PROGRESS' => ['TO_CLOSE', 'CANCELLED'],
         'TO_CLOSE' => ['DONE', 'IN_PROGRESS', 'CANCELLED'],
@@ -63,21 +69,22 @@ class DisassemblyService
     // ------------------------------------------------------------------ draft
 
     /**
-     * @param  array{bom_id?:?int, item_id?:?int, planned_qty:mixed, source_warehouse_id:mixed, dest_warehouse_id?:mixed,
+     * @param  array{bom_id?:?int, item_id?:?int, without_bom?:bool, components?:list<array{item_id:int, qty:mixed}>, planned_qty:mixed, source_warehouse_id:mixed, dest_warehouse_id?:mixed,
      *               responsible_id?:?int, notes?:?string}  $data
      */
     public function create(User $user, array $data): DisassemblyOrder
     {
-        $bom = $this->bomFor($data);
-        $product = $bom->item;
+        $bom = $this->orderBom($data);
+        $product = $bom?->item ?? app(BomService::class)->product((int) ($data['item_id'] ?? 0));
+        $manual = ! empty($data['components']) ? app(BomService::class)->lines($product, $data['components']) : [];
         $base = $this->baseUnit($product, 'item_id');
         $qty = $this->sourceQty($data['planned_qty'] ?? null, 'planned_qty', $base, 'Jumlah yang dibongkar');
         [$source, $dest] = $this->warehouses($data['source_warehouse_id'] ?? null, $data['dest_warehouse_id'] ?? null);
 
-        return DB::transaction(function () use ($user, $data, $bom, $product, $base, $qty, $source, $dest) {
+        return DB::transaction(function () use ($user, $data, $bom, $product, $manual, $base, $qty, $source, $dest) {
             $order = DisassemblyOrder::create([
                 'number' => $this->numbers->nextShort('DSA'),
-                'mrp_bom_id' => $bom->id, 'bom_code' => $bom->code, 'bom_revision' => $bom->revision,
+                'mrp_bom_id' => $bom?->id, 'bom_code' => $bom?->code, 'bom_revision' => $bom?->revision,
                 'item_id' => $product->id, 'product_code' => $product->code, 'product_name' => $product->description,
                 'base_unit' => $base->code, 'planned_qty' => $qty,
                 'source_warehouse_id' => $source, 'dest_warehouse_id' => $dest,
@@ -85,8 +92,13 @@ class DisassemblyService
                 'notes' => $this->text($data['notes'] ?? null),
                 'status' => 'DRAFT', 'created_by' => $user->id,
             ]);
-            $this->snapshotComponents($order, $bom, $qty);
-            $this->log($order, 'CREATED', $user, null, 'DRAFT', "BoM {$bom->code} revisi {$bom->revision} · bongkar ".MrpQty::show($qty).' '.$order->base_unit);
+            if ($bom) {
+                $this->snapshotComponents($order, $bom, $qty);
+            }
+            foreach ($manual as $line) {
+                $this->addManual($order, $line);
+            }
+            $this->log($order, 'CREATED', $user, null, 'DRAFT', ($bom ? "BoM {$bom->code} revisi {$bom->revision}" : 'Tanpa BoM').' · bongkar '.MrpQty::show($qty).' '.$order->base_unit);
 
             return $order->refresh();
         });
@@ -98,7 +110,7 @@ class DisassemblyService
         return DB::transaction(function () use ($order, $user, $data) {
             $order = $this->locked($order, ['DRAFT'], 'Hanya dokumen draft yang bisa diubah.');
             $bom = isset($data['bom_id']) && (int) $data['bom_id'] !== (int) $order->mrp_bom_id ? $this->bomFor(['bom_id' => $data['bom_id']]) : $order->bom;
-            if ((int) $bom->item_id !== (int) $order->item_id) {
+            if ($bom && (int) $bom->item_id !== (int) $order->item_id) {
                 throw ValidationException::withMessages(['bom_id' => 'BoM itu untuk produk lain. Buat dokumen baru untuk produk berbeda.']);
             }
             $base = $this->baseUnit(Item::findOrFail($order->item_id), 'item_id');
@@ -108,18 +120,19 @@ class DisassemblyService
                 array_key_exists('source_warehouse_id', $data) ? $data['source_warehouse_id'] : $order->source_warehouse_id,
                 array_key_exists('dest_warehouse_id', $data) ? $data['dest_warehouse_id'] : $order->dest_warehouse_id,
             );
-            $replan = (int) $bom->id !== (int) $order->mrp_bom_id || MrpQty::cmp($qty, $order->planned_qty) !== 0;
+            // only the BoM's lines follow the quantity; components added by hand keep their own total
+            $replan = $bom && ((int) $bom->id !== (int) $order->mrp_bom_id || MrpQty::cmp($qty, $order->planned_qty) !== 0);
             if ($replan && $bom->status !== 'ACTIVE') {
                 throw ValidationException::withMessages(['bom_id' => "BoM {$bom->code} revisi {$bom->revision} sudah tidak aktif. Pilih revisi yang aktif untuk menghitung ulang komponen."]);
             }
             $order->update([
-                'mrp_bom_id' => $bom->id, 'bom_code' => $bom->code, 'bom_revision' => $bom->revision,
+                'mrp_bom_id' => $bom?->id, 'bom_code' => $bom?->code, 'bom_revision' => $bom?->revision,
                 'planned_qty' => $qty, 'source_warehouse_id' => $source, 'dest_warehouse_id' => $dest,
                 'responsible_id' => array_key_exists('responsible_id', $data) ? ($data['responsible_id'] ?? $user->id) : $order->responsible_id,
                 'notes' => array_key_exists('notes', $data) ? $this->text($data['notes']) : $order->notes,
             ]);
             if ($replan) {
-                $order->components()->delete();
+                $order->components()->where('qty_per_unit', '>', 0)->delete();
                 $this->snapshotComponents($order, $bom, $qty);
             }
             $this->log($order, 'UPDATED', $user, null, null, $replan ? 'Komponen dihitung ulang: BoM '.$bom->code.' revisi '.$bom->revision.' × '.MrpQty::show($qty) : null);
@@ -130,13 +143,15 @@ class DisassemblyService
 
     // ------------------------------------------------------------------ transitions
 
-    /** Draft → Confirmed: the product to take apart is held in the source warehouse. Not enough free stock → refused, status unchanged. */
-    public function confirm(DisassemblyOrder $order, User $user): DisassemblyOrder
+    /** Draft → sent to approval (Manager, then Direktur). Not enough free stock in the source warehouse → refused, status unchanged. */
+    public function confirm(DisassemblyOrder $order, User $user, ?string $said = null): DisassemblyOrder
     {
-        return DB::transaction(function () use ($order, $user) {
-            $order = $this->locked($order, ['DRAFT'], 'Dokumen ini sudah dikonfirmasi.');
+        $said = $this->text($said, 500);
+
+        return DB::transaction(function () use ($order, $user, $said) {
+            $order = $this->locked($order, ['DRAFT'], 'Dokumen ini sudah diajukan atau dikonfirmasi.');
             if ($order->components()->count() === 0) {
-                throw ValidationException::withMessages(['components' => 'Dokumen tidak punya komponen.']);
+                throw ValidationException::withMessages(['components' => 'Dokumen tidak punya komponen. Tambahkan komponen dulu.']);
             }
             $inv = Inventory::where(['item_id' => $order->item_id, 'warehouse_id' => $order->source_warehouse_id])->lockForUpdate()->first();
             if (! $inv || ! $inv->stock_known) {
@@ -147,7 +162,12 @@ class DisassemblyService
                 throw ValidationException::withMessages(['stock' => "Stok {$order->product_code} di gudang sumber tidak cukup: perlu ".MrpQty::show($order->planned_qty)
                     .' '.$order->base_unit.', tersedia '.MrpQty::show($free).'.']);
             }
-            $note = $order->bom?->status !== 'ACTIVE' ? "Perhatian: BoM {$order->bom_code} revisi {$order->bom_revision} sudah tidak aktif; dokumen memakai salinan komponennya sendiri." : null;
+            $note = $order->bom && $order->bom->status !== 'ACTIVE' ? "Perhatian: BoM {$order->bom_code} revisi {$order->bom_revision} sudah tidak aktif; dokumen memakai salinan komponennya sendiri." : null;
+            if (self::approvalReady()) {
+                $this->submitToApproval($order, $user, implode(' · ', array_filter([$said, $note])) ?: null);
+
+                return $order->refresh();
+            }
             $order->update(['status' => 'CONFIRMED', 'confirmed_at' => now(), 'confirmed_by' => $user->id]);
             $this->log($order, 'CONFIRMED', $user, 'DRAFT', 'CONFIRMED', $note);
 
@@ -157,7 +177,16 @@ class DisassemblyService
 
     public function start(DisassemblyOrder $order, User $user): DisassemblyOrder
     {
-        return $this->move($order, $user, 'CONFIRMED', 'IN_PROGRESS', 'STARTED', fn () => ['started_at' => now(), 'started_by' => $user->id]);
+        // nobody takes apart what the warehouse has not handed over: the product first comes with its Delivery Order
+        return $this->move($order, $user, 'CONFIRMED', 'IN_PROGRESS', 'STARTED', function (DisassemblyOrder $order) use ($user) {
+            $got = $this->gate->issued('DSA', $order->id)[(int) $order->item_id] ?? '0';
+            if (MrpQty::cmp($order->planned_qty, $got) > 0) {
+                throw ValidationException::withMessages(['warehouse' => 'Pembongkaran belum bisa dimulai: produk belum diserahkan gudang. Minta lewat Item Request (Request product) dan tunggu handover Delivery Order. '
+                    ."{$order->product_code}: perlu ".MrpQty::show($order->planned_qty).', diserahkan '.MrpQty::show($got)." {$order->base_unit}."]);
+            }
+
+            return ['started_at' => now(), 'started_by' => $user->id];
+        });
     }
 
     /**
@@ -179,11 +208,11 @@ class DisassemblyService
             $short = [];
             $over = [];
             foreach ($this->results($order) as $r) {
-                $expected = MrpQty::mul($r['qty_per_unit'], $done);
+                $expected = $this->expected($r['is_manual'], $r['qty_per_unit'], $r['planned'], $done, $order->planned_qty);
                 if (MrpQty::cmp($r['accounted'], $expected) < 0) {
                     $short[] = "{$r['code']}: ".MrpQty::show(MrpQty::sub($expected, $r['accounted'])).' '.$r['base_unit'];
-                } elseif (! $r['is_extra'] && MrpQty::cmp($r['accounted'], $expected) > 0) {
-                    $over[] = "{$r['code']}: +".MrpQty::show(MrpQty::sub($r['accounted'], $expected)).' '.$r['base_unit'];
+                } elseif (! $r['is_extra'] && MrpQty::cmp($r['accounted'], $limit = $r['is_manual'] ? $r['planned'] : $expected) > 0) {
+                    $over[] = "{$r['code']}: +".MrpQty::show(MrpQty::sub($r['accounted'], $limit)).' '.$r['base_unit'];
                 }
             }
             if ($short !== []) {
@@ -290,7 +319,7 @@ class DisassemblyService
     public function cancel(DisassemblyOrder $order, User $user, ?string $reason): DisassemblyOrder
     {
         return DB::transaction(function () use ($order, $user, $reason) {
-            $order = $this->locked($order, ['DRAFT', 'CONFIRMED', 'IN_PROGRESS', 'TO_CLOSE'],
+            $order = $this->locked($order, ['DRAFT', 'WAITING', 'CONFIRMED', 'IN_PROGRESS', 'TO_CLOSE'],
                 $order->status === 'DONE' ? 'Dokumen yang sudah Done tidak dibatalkan — gunakan Reverse.' : 'Dokumen ini sudah dibatalkan.');
             $reason = $this->text($reason, 255);
             if ($order->status !== 'DRAFT' && $reason === null) {
@@ -391,6 +420,103 @@ class DisassemblyService
 
             return $order->refresh();
         });
+    }
+
+    // ------------------------------------------------------------------ components added by hand
+
+    /**
+     * Add a component to the order (with or without a BoM), or change the total of one added by hand. Draft: whoever
+     * may edit the order; once approved: disassembly.confirm.
+     *
+     * @param  array{item_id:mixed, qty:mixed, note?:?string}  $data  qty = the order's total, in the item's Base UOM
+     */
+    public function addComponent(DisassemblyOrder $order, User $user, array $data): DisassemblyOrder
+    {
+        return DB::transaction(function () use ($order, $user, $data) {
+            $order = $this->lockedForComponents($order, $user);
+            [$line] = app(BomService::class)->lines(Item::findOrFail($order->item_id), [['item_id' => $data['item_id'] ?? 0, 'qty' => $data['qty'] ?? null]]);
+            $code = Item::whereKey($line['item_id'])->value('code');
+            $note = $this->text($data['note'] ?? null, 255);
+            $have = $order->components()->where('item_id', $line['item_id'])->first();
+            if ($have && ! $have->isManual() && ! $have->is_extra) {
+                throw ValidationException::withMessages(['item_id' => "{$code} sudah ada di BoM dokumen ini."]);
+            }
+            if ($have) {
+                $recorded = $this->accounted($order, $line['item_id']);
+                if (MrpQty::cmp($line['qty'], $recorded) < 0) {
+                    throw ValidationException::withMessages(['qty' => "{$code} sudah tercatat ".MrpQty::show($recorded).' '.$have->base_unit.'.']);
+                }
+                $before = $have->planned_qty;
+                $have->update(['planned_qty' => $line['qty'], 'is_extra' => false]);
+                $this->log($order, 'COMPONENT_CHANGED', $user, null, null, "{$code} ".MrpQty::show($before).' → '.MrpQty::show($line['qty'])." {$have->base_unit}".($note ? " · {$note}" : ''));
+            } else {
+                $c = $this->addManual($order, $line);
+                $this->log($order, 'COMPONENT_ADDED', $user, null, null, "{$code} ".MrpQty::show($line['qty'])." {$c->base_unit}".($note ? " · {$note}" : ''));
+            }
+
+            return $order->refresh();
+        });
+    }
+
+    /** Take out a component added by hand, while nothing was recorded for it. */
+    public function removeComponent(DisassemblyOrder $order, DisassemblyComponent $component, User $user): DisassemblyOrder
+    {
+        return DB::transaction(function () use ($order, $component, $user) {
+            $order = $this->lockedForComponents($order, $user);
+            if (! $component->isManual()) {
+                throw ValidationException::withMessages(['component' => 'Komponen dari BoM tidak bisa dihapus dari dokumen.']);
+            }
+            if ($order->entries()->whereNull('voided_at')->where('item_id', $component->item_id)->exists()) {
+                throw ValidationException::withMessages(['component' => "{$component->product_code} sudah tercatat hasilnya."]);
+            }
+            $this->log($order, 'COMPONENT_REMOVED', $user, null, null, "{$component->product_code} ".MrpQty::show($component->planned_qty)." {$component->base_unit}");
+            $component->delete();
+
+            return $order->refresh();
+        });
+    }
+
+    private function lockedForComponents(DisassemblyOrder $order, User $user): DisassemblyOrder
+    {
+        $order = $this->locked($order, ['DRAFT', 'CONFIRMED', 'IN_PROGRESS'], $order->status === 'WAITING'
+            ? 'Dokumen sedang menunggu approval: komponen tidak bisa diubah sampai disetujui atau dikembalikan.' : 'Komponen hanya bisa diubah selama dokumen belum selesai.');
+        abort_if($order->status !== 'DRAFT' && ! $user->hasPermission('disassembly.confirm'), 403, 'Setelah disetujui, komponen hanya bisa diubah pemegang izin konfirmasi.');
+
+        return $order;
+    }
+
+    /** @param  array{item_id:int, qty:string, base_unit:?string}  $line */
+    private function addManual(DisassemblyOrder $order, array $line): DisassemblyComponent
+    {
+        $item = Item::findOrFail($line['item_id']);
+        if ($order->components()->where('item_id', $item->id)->exists()) {
+            throw ValidationException::withMessages(['components' => "{$item->code} sudah ada di BoM dokumen ini."]);
+        }
+
+        return $order->components()->create([
+            'item_id' => $item->id, 'product_code' => $item->code, 'description' => $item->description, 'base_unit' => $line['base_unit'],
+            'qty_per_unit' => 0, 'planned_qty' => $line['qty'], 'is_extra' => false, 'sort' => (int) $order->components()->max('sort') + 1,
+        ]);
+    }
+
+    /** What a component should give for $basis taken apart: per unit × $basis; its share of the total (down to 0.01) when added by hand, or when the per unit is not exact. */
+    private function expected(bool $manual, mixed $perUnit, mixed $planned, string $basis, mixed $orderQty): string
+    {
+        if (! $manual && MrpQty::cmp(MrpQty::mul($perUnit, $orderQty), $planned) === 0) {
+            return MrpQty::mul($perUnit, $basis);
+        }
+
+        return MrpQty::cmp($basis, $orderQty) >= 0 ? MrpQty::dec($planned) : MrpQty::floor2(bcdiv(MrpQty::mul($planned, $basis, 8), MrpQty::dec($orderQty), 8));
+    }
+
+    public static function approvalModule(): string
+    {
+        return 'disassembly';
+    }
+
+    private function logStep(\Illuminate\Database\Eloquent\Model $order, string $action, User $user, ?string $from, ?string $to, ?string $note): void
+    {
+        $this->log($order, $action, $user, $from, $to, $note);
     }
 
     // ------------------------------------------------------------------ entries
@@ -528,20 +654,20 @@ class DisassemblyService
         $basis = MrpQty::dec($order->done_qty ?? $order->planned_qty);
         $received = $this->gate->received('DSA', $order->id);
 
-        return $order->components()->get()->map(function (DisassemblyComponent $c) use ($entries, $basis, $received) {
+        return $order->components()->get()->map(function (DisassemblyComponent $c) use ($order, $entries, $basis, $received) {
             $mine = $entries->where('component_id', $c->id);
             $good = $this->sum($mine->where('kind', 'GOOD'));
             $scrap = $this->sum($mine->where('kind', 'SCRAP'));
             $missing = $this->sum($mine->where('kind', 'MISSING'));
             $accounted = MrpQty::add(MrpQty::add($good, $scrap), $missing);
-            $expected = MrpQty::mul($c->qty_per_unit, $basis);
+            $expected = $this->expected($c->isManual(), $c->qty_per_unit, $c->planned_qty, $basis, $order->planned_qty);
 
             return [
                 'component_id' => $c->id, 'item_id' => (int) $c->item_id, 'code' => $c->product_code, 'description' => $c->description,
                 'base_unit' => $c->base_unit, 'qty_per_unit' => MrpQty::dec($c->qty_per_unit), 'planned' => MrpQty::dec($c->planned_qty),
                 'expected' => $expected, 'good' => $good, 'scrap' => $scrap, 'missing' => $missing, 'accounted' => $accounted,
-                'open' => MrpQty::max('0', MrpQty::sub($expected, $accounted)), 'over' => MrpQty::max('0', MrpQty::sub($accounted, $expected)),
-                'is_extra' => (bool) $c->is_extra, 'received' => $received[(int) $c->item_id] ?? '0',
+                'open' => MrpQty::max('0', MrpQty::sub($expected, $accounted)), 'over' => MrpQty::max('0', MrpQty::sub($accounted, $c->isManual() ? $c->planned_qty : $expected)),
+                'is_extra' => (bool) $c->is_extra, 'is_manual' => $c->isManual(), 'received' => $received[(int) $c->item_id] ?? '0',
             ];
         })->values()->all();
     }
@@ -554,7 +680,7 @@ class DisassemblyService
         $actual = MrpQty::dec($inv?->actual_qty ?? 0);
         $reserved = MrpQty::dec($inv?->reserved_qty ?? 0);
         $free = MrpQty::sub($actual, $reserved);
-        $open = in_array($order->status, ['DRAFT', 'CONFIRMED', 'IN_PROGRESS', 'TO_CLOSE'], true);
+        $open = in_array($order->status, ['DRAFT', 'WAITING', 'CONFIRMED', 'IN_PROGRESS', 'TO_CLOSE'], true);
         $need = MrpQty::dec($order->done_qty ?? $order->planned_qty);
         $usable = MrpQty::add($free, $held);
 
@@ -568,6 +694,17 @@ class DisassemblyService
     }
 
     // ------------------------------------------------------------------ internals
+
+    /** The BoM of a new order, or null for one made without a BoM. */
+    private function orderBom(array $data): ?MrpBom
+    {
+        if (empty($data['without_bom'])) {
+            return $this->bomFor($data);
+        }
+        abort_unless(self::approvalReady(), 409, 'Migrasi produksi tanpa BoM belum dijalankan.');
+
+        return null;
+    }
 
     private function bomFor(array $data): MrpBom
     {
@@ -650,14 +787,19 @@ class DisassemblyService
     {
         $lines = $bom->lines()->with('item:id,code,description,unit_id,product_kind,is_active')->get();
         $units = Unit::whereIn('id', $lines->pluck('item.unit_id')->filter()->all())->pluck('code', 'id');
+        // a component added by hand that is in the (new) BoM: the BoM's line takes its place
+        $order->components()->whereIn('item_id', $lines->pluck('item_id'))->delete();
         foreach ($lines as $i => $l) {
             if (! $l->item || ! $l->item->unit_id || $l->item->product_kind === 'JASA') {
                 throw ValidationException::withMessages(['bom_id' => 'Komponen '.($l->item?->code ?? "#{$l->item_id}").' di BoM tidak bisa menerima stok (jasa atau tanpa Base UOM).']);
             }
+            [$per, $planned] = $bom->need($l->qty, $qty);
+            // a share that cannot be recorded (3.333 of 10 for 3) is expected down to 0.01
+            $planned = MrpQty::cmp($bom->output(), '1') === 0 || MrpQty::fitsStock($planned) ? $planned : MrpQty::floor2($planned);
             $order->components()->create([
                 'item_id' => $l->item_id, 'product_code' => $l->item->code, 'description' => $l->item->description,
                 'base_unit' => $units[$l->item->unit_id] ?? $l->base_unit,
-                'qty_per_unit' => MrpQty::dec($l->qty), 'planned_qty' => MrpQty::mul($l->qty, $qty),
+                'qty_per_unit' => $per, 'planned_qty' => $planned,
                 'is_extra' => false, 'sort' => $i,
             ]);
         }

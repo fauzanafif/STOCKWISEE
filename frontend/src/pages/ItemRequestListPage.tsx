@@ -5,9 +5,10 @@ import { AlertTriangle, ChevronLeft, ChevronRight, Link2, Plus, Search, Send, X 
 import { useAuth } from '@/auth/AuthContext'
 import { apiErrorMessage } from '@/lib/api'
 import {
-  REQUEST_STATUS, useCreateItemRequest, useItemRequests, useMyRequestProfile, useRequestForms, useRequesters, type RequesterOption,
-  type FormType, type ItemRequest, type ItemRequestStatus,
+  REQUEST_STATUS, isSale, useCreateItemRequest, useItemRequests, useMyRequestProfile, useRequestForms, useRequesters, type RequesterOption,
+  type FormType, type ItemRequest, type ItemRequestStatus, type OriginGroup,
 } from '@/features/itemRequests/api'
+import { OriginBadge } from '@/components/itemRequests/OriginBadge'
 import { FormExtraFields } from '@/components/itemRequests/FormExtraFields'
 import { RequestLinesEditor, emptyLine, filledLines, linesError, toPayloadLines, type DraftLine } from '@/components/itemRequests/RequestLinesEditor'
 import { RequestLinksModal } from '@/components/itemRequests/RequestLinksModal'
@@ -55,13 +56,17 @@ export function RequestStatusBadge({ status, label }: { status: ItemRequest['sta
   )
 }
 
+const ORIGINS: { key: '' | OriginGroup; label: string }[] = [
+  { key: '', label: 'All types' }, { key: 'NONE', label: 'Item Request' }, { key: 'SO', label: 'From Sales Order' }, { key: 'PRODUCTION', label: 'From Production' },
+]
+
 /** One row of tabs: where each request stands, with how many sit there. */
 const FLOW: { key: string; label: string; statuses: ItemRequestStatus[] }[] = [
   { key: '', label: 'All', statuses: [] },
   { key: 'MENUNGGU,DIPROSES,PERLU_PERBAIKAN', label: 'Waiting for verification', statuses: ['MENUNGGU', 'DIPROSES', 'PERLU_PERBAIKAN'] },
   { key: 'APPROVAL_MANAGER,APPROVAL_DIREKTUR', label: 'In approval', statuses: ['APPROVAL_MANAGER', 'APPROVAL_DIREKTUR'] },
   { key: 'DISIAPKAN', label: 'Prepared by warehouse', statuses: ['DISIAPKAN'] },
-  { key: 'SIAP_DISERAHKAN', label: 'Ready to collect', statuses: ['SIAP_DISERAHKAN'] },
+  { key: 'SIAP_DISERAHKAN', label: 'Ready to collect / ship', statuses: ['SIAP_DISERAHKAN'] },
   { key: 'DIPENUHI_SEBAGIAN,MENUNGGU_PENGADAAN,MENUNGGU_BARANG', label: 'Waiting for items', statuses: ['DIPENUHI_SEBAGIAN', 'MENUNGGU_PENGADAAN', 'MENUNGGU_BARANG'] },
   { key: 'SELESAI', label: 'Done', statuses: ['SELESAI'] },
   { key: 'DITOLAK', label: 'Rejected', statuses: ['DITOLAK'] },
@@ -173,6 +178,7 @@ function NewRequestModal({ open, onClose }: { open: boolean; onClose: () => void
     const lineErr = linesError(lines)
     if (lineErr) return invalidTo(setErr, lineErr)
     if (forOther && !person && !otherName.trim()) return invalidTo(setErr, 'Choose who the request is for, or type the name.')
+    if (!neededDate) return invalidTo(setErr, 'Fill in when the items are needed (Needed by).')
     create.mutate({
       on_behalf: forOther ? (person ? { employee_id: person.id } : { name: otherName.trim() }) : null,
       form_type: formType, form_detail: form?.detail_label ? detail.trim() || null : null,
@@ -222,7 +228,7 @@ function NewRequestModal({ open, onClose }: { open: boolean; onClose: () => void
             </Select>
           </div>
           <div className="space-y-1.5"><Label htmlFor="new-divisi">Division</Label><Input id="new-divisi" value={divisi} maxLength={100} onChange={(e) => setDivisi(e.target.value)} placeholder="e.g. Maintenance" /></div>
-          <div className="space-y-1.5"><Label htmlFor="new-date">Needed by</Label><Input id="new-date" type="date" value={neededDate} onChange={(e) => setNeededDate(e.target.value)} /></div>
+          <div className="space-y-1.5"><Label htmlFor="new-date">Needed by *</Label><Input id="new-date" type="date" required value={neededDate} onChange={(e) => setNeededDate(e.target.value)} /></div>
           {form?.detail_label && <FormExtraFields form={form} detail={detail} onDetail={setDetail} idPrefix="new" />}
         </section>
         <RequestLinesEditor lines={lines} onChange={setLines} />
@@ -245,6 +251,7 @@ export function ItemRequestListPage() {
   const [dateTo, setDateTo] = useRemembered('item-requests', 'dateTo', '')
   const [requester, setRequester] = useRemembered('item-requests', 'requester', '')
   const [formType, setFormType] = useRemembered('item-requests', 'formType', '')
+  const [origin, setOrigin] = useRemembered<'' | OriginGroup>('item-requests', 'origin', '')
   const [page, setPage] = useRemembered('item-requests', 'page', 1)
   const [perPage, setPerPage] = useRemembered('item-requests', 'perPage', 20)
   const [creating, setCreating] = useState(false)
@@ -255,7 +262,7 @@ export function ItemRequestListPage() {
   useEffect(() => { const t = setTimeout(() => { if (typed !== search) { setSearch(typed); setPage(1) } }, 350); return () => clearTimeout(t) }, [typed])
 
   const { data, isLoading, isFetching } = useItemRequests({
-    search: search || undefined, status: status || undefined, form_type: formType || undefined, requester: requester || undefined,
+    search: search || undefined, status: status || undefined, form_type: formType || undefined, origin: origin || undefined, requester: requester || undefined,
     date_from: dateFrom || undefined, date_to: dateTo || undefined, page, per_page: perPage,
   })
   const rows = data?.data ?? []
@@ -263,8 +270,8 @@ export function ItemRequestListPage() {
   const countOf = (f: (typeof FLOW)[number]) => (f.statuses.length ? f.statuses : (Object.keys(counts) as ItemRequestStatus[]))
     .reduce((n, s) => n + (counts[s] ?? 0), 0)
   const canProcess = hasPermission('item_request.process')
-  const filtered = !!(search || dateFrom || dateTo || requester || formType)
-  const reset = () => { setTyped(''); setSearch(''); setDateFrom(''); setDateTo(''); setRequester(''); setFormType(''); setPage(1) }
+  const filtered = !!(search || dateFrom || dateTo || requester || formType || origin)
+  const reset = () => { setTyped(''); setSearch(''); setDateFrom(''); setDateTo(''); setRequester(''); setFormType(''); setOrigin(''); setPage(1) }
   const set = <T,>(fn: (v: T) => void) => (v: T) => { fn(v); setPage(1) }
   const [hiddenCols, toggleCol] = useHiddenColumns('stockwise:item-request-hidden-columns')
 
@@ -277,18 +284,19 @@ export function ItemRequestListPage() {
           <div className="flex items-center gap-1.5 whitespace-nowrap text-[13px] font-semibold text-primary">
             {r.urgency === 'URGENT' && <AlertTriangle className="size-3.5 text-red-600" aria-label="Urgent" />}{r.number}
           </div>
-          <div className="text-xs text-muted-foreground">{r.form_label}</div>
+          <div className="whitespace-nowrap text-xs text-muted-foreground">{r.origin ? r.origin.number : r.form_label}</div>
         </div>
       ),
     },
+    { key: 'asal', header: 'Type', cell: (r) => <OriginBadge origin={r.origin} /> },
     { key: 'tgl', header: 'Date', cell: (r) => <span className="whitespace-nowrap tabular-nums">{fmtDate(r.created_at)}</span> },
     {
       key: 'pemohon',
-      header: 'Requester',
+      header: 'Requester / Customer',
       cell: (r) => (
         <div className="leading-tight">
-          <div className="whitespace-nowrap font-medium">{r.requester_name ?? '-'}</div>
-          <div className="text-xs text-muted-foreground">{r.divisi ?? '-'}</div>
+          <div className="whitespace-nowrap font-medium">{isSale(r) ? r.origin?.customer ?? '-' : r.requester_name ?? '-'}</div>
+          <div className="text-xs text-muted-foreground">{isSale(r) ? `Sales: ${r.requester_name ?? '-'}` : r.divisi ?? '-'}</div>
         </div>
       ),
     },
@@ -307,7 +315,7 @@ export function ItemRequestListPage() {
     {
       // per item (not per request): asked (approved) / handed over so far, e.g. 10/5
       key: 'diserahkan',
-      header: 'Asked / Handed over',
+      header: 'Asked / Given',
       cell: (r) => {
         const p = r.progress ?? []
         if (p.length === 0) return ''
@@ -374,6 +382,20 @@ export function ItemRequestListPage() {
           })}
         </div>
 
+        {/* whose request it is: an employee's own, a Sales Order's, production's */}
+        <div className="flex flex-wrap gap-1.5 border-b px-3 py-2" role="group" aria-label="Request type">
+          {ORIGINS.map((o) => {
+            const on = origin === o.key
+            const n = o.key ? data?.meta.origin_counts?.[o.key] : undefined
+            return (
+              <button key={o.key || 'all'} type="button" aria-pressed={on} onClick={() => set(setOrigin)(o.key)}
+                className={cn('inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-sm', on ? 'border-primary bg-primary/10 font-medium text-primary' : 'text-muted-foreground hover:text-foreground')}>
+                {o.label}{n != null && <span className="text-xs tabular-nums">{n}</span>}
+              </button>
+            )
+          })}
+        </div>
+
         {/* filters */}
         <div className="grid grid-cols-2 gap-2 border-b bg-muted/30 p-3 lg:grid-cols-[minmax(0,1.6fr)_repeat(4,minmax(0,1fr))_auto_auto]">
           <div className="relative col-span-2 lg:col-span-1">
@@ -405,7 +427,8 @@ export function ItemRequestListPage() {
             <button key={r.id} type="button" onClick={() => navigate(`/item-requests/${r.id}`)} className="block w-full px-4 py-3 text-left active:bg-muted/50">
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
-                  <div className="font-medium">{r.requester_name ?? '-'}{r.divisi && <span className="font-normal text-muted-foreground"> · {r.divisi}</span>}</div>
+                  {r.origin && <OriginBadge origin={r.origin} withNumber />}
+                  <div className="font-medium">{isSale(r) ? r.origin?.customer : r.requester_name ?? '-'}{!isSale(r) && r.divisi && <span className="font-normal text-muted-foreground"> · {r.divisi}</span>}</div>
                   <div className="truncate text-sm">{r.items_preview?.[0] ?? '-'}{r.lines_count > 1 ? <span className="text-muted-foreground"> +{r.lines_count - 1}</span> : null}</div>
                   <div className="text-xs text-muted-foreground">{r.number} · {fmtDate(r.created_at)}</div>
                 </div>

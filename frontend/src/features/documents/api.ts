@@ -3,9 +3,10 @@ import { api } from '@/lib/api'
 
 /**
  * Odoo-style collaboration on a transaction document: Smart Buttons (related documents), Chatter (messages,
- * internal notes, tracked changes), Activities and Audit. A document is its type + the id its page opens with.
+ * internal notes, tracked changes) and Audit. A document is its type + the id its page opens with.
  */
-export type DocType = 'item_request' | 'delivery_order' | 'ppb_draft' | 'purchase_request' | 'purchase_order' | 'receipt' | 'purchase_return' | 'price_list_draft'
+export type DocType = 'item_request' | 'delivery_order' | 'ppb_draft' | 'purchase_request' | 'purchase_order' | 'receipt' | 'purchase_return' | 'price_list_draft' | 'stock_adjustment'
+  | 'stock_opname' | 'mrp_order' | 'disassembly_order' | 'sales_order'
 
 /** The page each document type opens on. */
 export const DOC_PATH: Record<DocType, (id: number) => string> = {
@@ -17,6 +18,11 @@ export const DOC_PATH: Record<DocType, (id: number) => string> = {
   receipt: (id) => `/ri/${id}`,
   purchase_return: (id) => `/purchase-returns/${id}`,
   price_list_draft: (id) => `/price-list/drafts/${id}`,
+  stock_adjustment: (id) => `/stock-adjustments/${id}`,
+  stock_opname: (id) => `/stock-opnames/${id}`,
+  mrp_order: (id) => `/mrp/orders/${id}`,
+  disassembly_order: (id) => `/disassembly/orders/${id}`,
+  sales_order: (id) => `/sales-orders/${id}`,
 }
 
 export interface RelatedDoc { type: DocType; id: number; number: string; status: string | null; date: string | null; party: string | null }
@@ -27,14 +33,6 @@ export interface FeedAttachment { id: number; name: string; mime: string | null;
 export type FeedItem =
   | { id: string; kind: 'MESSAGE' | 'NOTE'; message_id: number; at: string | null; user_id: number | null; user_name: string | null; body: string | null; deleted: boolean; edited: boolean; can_edit: boolean; attachments: FeedAttachment[] }
   | { id: string; kind: 'TRACKING'; at: string | null; user_name: string | null; event: string; model: string; changes: Record<string, [unknown, unknown]>; reason: string | null }
-
-export interface SystemActivity { summary: string; responsible: string; for_you: boolean; since: string | null }
-export interface DocActivity {
-  id: number; activity_type: string; type_label: string; summary: string; note: string | null; assignee_id: number; assignee_name: string | null
-  created_by_name: string | null; due_date: string | null; state: 'PLANNED' | 'TODAY' | 'OVERDUE' | 'DONE' | 'CANCELLED'
-  done_at: string | null; done_by_name: string | null; done_note: string | null; created_at: string | null; can_complete: boolean; can_cancel: boolean
-}
-export interface Activities { system: SystemActivity[]; manual: DocActivity[]; types: Record<string, string>; can_schedule: boolean }
 
 export interface AuditRow { id: number; at: string | null; user_name: string | null; event: string; model: string; model_id: number | null; changes: Record<string, [unknown, unknown]>; reason: string | null; ip: string | null }
 
@@ -49,17 +47,6 @@ export function useFeed(type: DocType, id: number) {
   return useQuery({
     queryKey: [...key(type, id), 'feed'], enabled: id > 0,
     queryFn: async () => (await api.get<{ data: FeedItem[]; meta: { staff: boolean; document?: { number?: string | null } } }>(`${base(type, id)}/feed`)).data,
-  })
-}
-
-export function useDocActivities(type: DocType, id: number) {
-  return useQuery({ queryKey: [...key(type, id), 'activities'], enabled: id > 0, queryFn: async () => (await api.get<{ data: Activities }>(`${base(type, id)}/activities`)).data.data })
-}
-
-export function useAssignees(type: DocType, id: number, enabled: boolean) {
-  return useQuery({
-    queryKey: [...key(type, id), 'assignees'], enabled: enabled && id > 0,
-    queryFn: async () => (await api.get<{ data: { id: number; name: string }[] }>(`${base(type, id)}/assignees`)).data.data,
   })
 }
 
@@ -83,12 +70,6 @@ export function useDocMutations(type: DocType, id: number) {
     }),
     edit: useMutation({ mutationFn: async ({ messageId, body }: { messageId: number; body: string }) => (await api.put(`${base(type, id)}/messages/${messageId}`, { body })).data, onSuccess }),
     remove: useMutation({ mutationFn: async (messageId: number) => (await api.delete(`${base(type, id)}/messages/${messageId}`)).data, onSuccess }),
-    schedule: useMutation({
-      mutationFn: async (data: { activity_type: string; summary: string | null; note: string | null; assignee_id: number; due_date: string }) => (await api.post(`${base(type, id)}/activities`, data)).data,
-      onSuccess,
-    }),
-    done: useMutation({ mutationFn: async ({ activityId, note }: { activityId: number; note: string | null }) => (await api.post(`${base(type, id)}/activities/${activityId}/done`, { note })).data, onSuccess }),
-    cancel: useMutation({ mutationFn: async (activityId: number) => (await api.post(`${base(type, id)}/activities/${activityId}/cancel`)).data, onSuccess }),
   }
 }
 

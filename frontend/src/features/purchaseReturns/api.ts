@@ -75,7 +75,7 @@ export interface RiReturnLine {
   kode_barang: string | null
   deskripsi_barang: string | null
   satuan: string | null
-  harga_satuan: number
+  harga_satuan: number | null
   received: number
   returned: number
   returnable: number

@@ -209,8 +209,9 @@ class UserController extends Controller
 
         return [
             'name' => [$required, 'string', 'max:120'],
-            'username' => [$required, 'string', 'min:3', 'max:60', 'alpha_dash', Rule::unique('users', 'username')->ignore($user?->id)],
-            'email' => ['nullable', 'email', 'max:190', Rule::unique('users', 'email')->ignore($user?->id)],
+            // unique whatever the case ("Budi" = "budi"), as on MySQL: login ignores the case too
+            'username' => [$required, 'string', 'min:3', 'max:60', 'alpha_dash', $this->uniqueIgnoringCase('username', $user?->id)],
+            'email' => ['nullable', 'email', 'max:190', $this->uniqueIgnoringCase('email', $user?->id)],
             'phone' => ['nullable', 'string', 'max:40'],
             'position' => ['nullable', 'string', 'max:120'],
             'site_id' => ['nullable', 'integer', Rule::exists('sites', 'id')],
@@ -303,5 +304,19 @@ class UserController extends Controller
             'target_id' => $target->id,
             'target' => $target->username,
         ] + $extra, fn ($v) => $v !== null));
+    }
+
+    /** No other user with this value in any case (MySQL's unicode_ci compared so; PostgreSQL compares exactly). */
+    private function uniqueIgnoringCase(string $column, ?int $except): \Closure
+    {
+        return function (string $attribute, mixed $value, \Closure $fail) use ($column, $except) {
+            if ($value === null || $value === '') {
+                return;
+            }
+            $taken = User::whereRaw("LOWER({$column}) = ?", [mb_strtolower((string) $value)])->when($except, fn ($q) => $q->whereKeyNot($except))->exists();
+            if ($taken) {
+                $fail(__('validation.unique', ['attribute' => $attribute]));
+            }
+        };
     }
 }

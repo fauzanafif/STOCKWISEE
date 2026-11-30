@@ -16,8 +16,9 @@ use Illuminate\Validation\ValidationException;
  *   DRAFT    editable, may be deleted while no MO uses it
  *   ACTIVE   the one revision new MOs of the product use (activating one archives the previous)
  *   ARCHIVED kept for history; MOs made from it keep their own copy anyway
- * Component quantities are per 1 finished product, in each component's Base UOM. A product may not
- * contain itself, directly or through other BoMs.
+ * A BoM makes output_qty of its product; component quantities are for that many, in each component's Base UOM. A product may not
+ * contain itself, directly or through other BoMs. Its leftover material (back to the warehouse) is for that many too: the
+ * recipe an MO starts from and then changes as it really is.
  */
 class BomService
 {
@@ -26,16 +27,19 @@ class BomService
     public function __construct(private readonly DocumentNumberService $numbers) {}
 
     /**
-     * @param  array{item_id:int, name?:?string, effective_date?:?string, notes?:?string, lines:list<array{item_id:int, qty:mixed, note?:?string}>}  $data
+     * @param  array{item_id:int, output_qty?:mixed, name?:?string, effective_date?:?string, notes?:?string, lines:list<array{item_id:int, qty:mixed, note?:?string}>}  $data
      */
     public function create(User $user, array $data): MrpBom
     {
         $product = $this->product((int) $data['item_id']);
         $lines = $this->lines($product, $data['lines'] ?? []);
         $this->assertNoCycle($product->id, array_column($lines, 'item_id'), null);
+        $output = $this->output($product, $data['output_qty'] ?? 1);
+        $leftovers = $this->leftovers($product, $data['leftovers'] ?? []);
 
-        return DB::transaction(function () use ($user, $data, $product, $lines) {
-            $revision = (int) MrpBom::where('item_id', $product->id)->lockForUpdate()->max('revision') + 1;
+        return DB::transaction(function () use ($user, $data, $product, $lines, $output, $leftovers) {
+            // the product's BoMs locked, then the highest revision read (PostgreSQL allows no FOR UPDATE on an aggregate)
+            $revision = (int) MrpBom::where('item_id', $product->id)->lockForUpdate()->pluck('revision')->max() + 1;
             $bom = MrpBom::create([
                 'code' => $this->numbers->nextShort('BOM'),
                 'item_id' => $product->id,
@@ -46,9 +50,10 @@ class BomService
                 'effective_date' => $data['effective_date'] ?? null,
                 'notes' => $this->text($data['notes'] ?? null),
                 'created_by' => $user->id,
-            ]);
+            ] + $output);
             $this->writeLines($bom, $lines);
-            MrpLog::write($bom, 'CREATED', $user, null, 'DRAFT', "Revisi {$revision}");
+            $this->writeLeftovers($bom, $leftovers);
+            MrpLog::write($bom, 'CREATED', $user, null, 'DRAFT', "Revisi {$revision}".(isset($output['output_qty']) ? ' · hasil '.MrpQty::show($output['output_qty']).' '.$product->unit?->code : ''));
 
             return $bom->refresh();
         });
@@ -64,8 +69,12 @@ class BomService
             $this->assertNoCycle($product->id, array_column($lines, 'item_id'), $bom->id);
         }
 
-        return DB::transaction(function () use ($bom, $user, $data, $lines) {
-            $bom->update([
+        $output = array_key_exists('output_qty', $data) ? $this->output($product, $data['output_qty']) : [];
+        $leftovers = array_key_exists('leftovers', $data) ? $this->leftovers($product, $data['leftovers'] ?? []) : null;
+
+        return DB::transaction(function () use ($bom, $user, $data, $lines, $output, $leftovers) {
+            $before = $bom->output();
+            $bom->update($output + [
                 'name' => array_key_exists('name', $data) ? ($this->text($data['name']) ?? $bom->name) : $bom->name,
                 'effective_date' => array_key_exists('effective_date', $data) ? $data['effective_date'] : $bom->effective_date,
                 'notes' => array_key_exists('notes', $data) ? $this->text($data['notes']) : $bom->notes,
@@ -74,7 +83,11 @@ class BomService
                 $bom->lines()->delete();
                 $this->writeLines($bom, $lines);
             }
-            MrpLog::write($bom, 'UPDATED', $user);
+            if ($leftovers !== null && MrpBom::leftoversReady()) {
+                $bom->leftovers()->delete();
+                $this->writeLeftovers($bom, $leftovers);
+            }
+            MrpLog::write($bom, 'UPDATED', $user, null, null, MrpQty::cmp($before, $bom->output()) !== 0 ? 'Hasil '.MrpQty::show($before).' → '.MrpQty::show($bom->output())." {$bom->base_unit}" : null);
 
             return $bom->refresh();
         });
@@ -122,8 +135,9 @@ class BomService
     public function revise(MrpBom $bom, User $user): MrpBom
     {
         $copy = $this->create($user, [
-            'item_id' => $bom->item_id, 'name' => $bom->name, 'notes' => $bom->notes, 'effective_date' => null,
+            'item_id' => $bom->item_id, 'name' => $bom->name, 'notes' => $bom->notes, 'effective_date' => null, 'output_qty' => MrpQty::show($bom->output()),
             'lines' => $bom->lines()->get()->map(fn ($l) => ['item_id' => $l->item_id, 'qty' => MrpQty::show($l->qty), 'note' => $l->note])->all(),
+            'leftovers' => MrpBom::leftoversReady() ? $bom->leftovers()->get()->map(fn ($l) => ['item_id' => $l->item_id, 'qty' => MrpQty::show($l->qty), 'note' => $l->note])->all() : [],
         ]);
         MrpLog::write($copy, 'REVISED_FROM', $user, null, null, "Disalin dari {$bom->code} (revisi {$bom->revision})");
 
@@ -150,7 +164,7 @@ class BomService
 
     // ------------------------------------------------------------------ validation
 
-    private function product(int $itemId): Item
+    public function product(int $itemId): Item
     {
         $item = Item::find($itemId);
         if (! $item || ! $item->is_active) {
@@ -167,8 +181,27 @@ class BomService
         return $item;
     }
 
+    /** @return array{output_qty?:string} how many of the product the BoM makes, on the rounding of its unit */
+    private function output(Item $product, mixed $qty): array
+    {
+        $qty = MrpQty::positive($qty ?? 1, 'output_qty', 2, 'Jumlah hasil BoM');
+        $step = MrpQty::dec($product->unit?->rounding ?? 0);
+        if (MrpQty::cmp($step, '0.01') > 0 && bccomp(bcmul(bcdiv($qty, $step, 0), $step, 6), $qty, 6) !== 0) {
+            throw ValidationException::withMessages(['output_qty' => "Jumlah hasil BoM: satuan {$product->unit->code} hanya bisa kelipatan ".MrpQty::show($step).'.']);
+        }
+        if (! MrpBom::outputReady()) {
+            if (MrpQty::cmp($qty, '1') !== 0) {
+                throw ValidationException::withMessages(['output_qty' => 'Jumlah hasil BoM belum bisa selain 1: migrasinya belum dijalankan.']);
+            }
+
+            return [];
+        }
+
+        return ['output_qty' => $qty];
+    }
+
     /** @return list<array{item_id:int, qty:string, base_unit:?string, note:?string}> */
-    private function lines(Item $product, array $raw): array
+    public function lines(Item $product, array $raw): array
     {
         if ($raw === []) {
             throw ValidationException::withMessages(['lines' => 'Tambahkan minimal satu komponen.']);
@@ -211,6 +244,50 @@ class BomService
     }
 
     /**
+     * The leftover material of a BoM (none is fine): an item with stock (a component cut off, or another item), never the
+     * product itself, each once.
+     *
+     * @return list<array{item_id:int, qty:string, base_unit:?string, note:?string}>
+     */
+    public function leftovers(Item $product, array $raw): array
+    {
+        if ($raw === []) {
+            return [];
+        }
+        if (! MrpBom::leftoversReady()) {
+            throw ValidationException::withMessages(['leftovers' => 'Sisa material belum bisa disimpan: migrasinya belum dijalankan.']);
+        }
+        if (count($raw) > self::MAX_LINES) {
+            throw ValidationException::withMessages(['leftovers' => 'Paling banyak '.self::MAX_LINES.' sisa material.']);
+        }
+        $items = Item::whereIn('id', collect($raw)->pluck('item_id')->filter()->all())->get()->keyBy('id');
+        $units = Unit::whereIn('id', $items->pluck('unit_id')->filter()->all())->pluck('code', 'id');
+        $seen = [];
+        $out = [];
+        foreach (array_values($raw) as $i => $l) {
+            $field = "leftovers.{$i}.item_id";
+            $item = $items->get((int) ($l['item_id'] ?? 0));
+            if (! $item || ! $item->is_active) {
+                throw ValidationException::withMessages([$field => 'Sisa material baris '.($i + 1).' tidak ditemukan atau tidak aktif.']);
+            }
+            if ((int) $item->id === (int) $product->id) {
+                throw ValidationException::withMessages([$field => "{$item->code} adalah produk jadinya: hasil produksi dicatat sebagai Finished Output, bukan sisa."]);
+            }
+            if ($item->product_kind === 'JASA' || ! $item->unit_id) {
+                throw ValidationException::withMessages([$field => $item->product_kind === 'JASA' ? "{$item->code} adalah jasa (tanpa stok)." : "{$item->code} belum punya Base UOM. Atur dulu di menu UOM."]);
+            }
+            if (isset($seen[$item->id])) {
+                throw ValidationException::withMessages([$field => "{$item->code} tercantum dua kali di sisa material. Gabungkan jumlahnya."]);
+            }
+            $seen[$item->id] = true;
+            $out[] = ['item_id' => $item->id, 'qty' => MrpQty::positive($l['qty'] ?? null, "leftovers.{$i}.qty", MrpQty::SCALE, "Sisa {$item->code}"),
+                'base_unit' => $units[$item->unit_id] ?? null, 'note' => $this->text($l['note'] ?? null, 255)];
+        }
+
+        return $out;
+    }
+
+    /**
      * Refuses when the product can be reached from one of its components through the BoMs in use
      * (draft or active, archived ones make no new MO): A → B → … → A.
      */
@@ -241,6 +318,13 @@ class BomService
                     $stack[] = [$child, array_merge($path, [$child])];
                 }
             }
+        }
+    }
+
+    private function writeLeftovers(MrpBom $bom, array $leftovers): void
+    {
+        foreach ($leftovers as $i => $l) {
+            $bom->leftovers()->create($l + ['sort' => $i]);
         }
     }
 

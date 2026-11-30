@@ -1,3 +1,4 @@
+import { matchesWords } from '@/lib/search'
 import { useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { History, X } from 'lucide-react'
@@ -40,7 +41,7 @@ export function ProductionHistoryPage() {
   const [item, setItem] = useState<MrpItem | null>(null)
   const [search, setSearch] = useState('')
   const { data, isFetching } = useMrpReport<Row>(tab, { from, to, item_id: item?.id ?? null })
-  const rows = (data ?? []).filter((r) => !search || JSON.stringify(r).toLowerCase().includes(search.toLowerCase()))
+  const rows = (data ?? []).filter((r) => matchesWords(JSON.stringify(r), search))
   const moLink = (id: unknown, number: unknown) => <Link to={`/mrp/orders/${s(id)}`} className="whitespace-nowrap text-primary hover:underline">{s(number)}</Link>
 
   return (

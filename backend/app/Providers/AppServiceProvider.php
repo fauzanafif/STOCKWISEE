@@ -11,7 +11,8 @@ class AppServiceProvider extends ServiceProvider
      */
     public function register(): void
     {
-        //
+        // PostgreSQL: `like` stays case-insensitive, as it was on MySQL (see CaseInsensitivePostgresGrammar)
+        \Illuminate\Database\Connection::resolverFor('pgsql', fn ($pdo, $database, $prefix, $config) => new \App\Support\Database\PostgresConnection($pdo, $database, $prefix, $config));
     }
 
     /**

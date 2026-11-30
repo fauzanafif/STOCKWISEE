@@ -26,7 +26,7 @@ class BorrowController extends Controller
         $query = BorrowTransaction::query()->with('item:id,code', 'unit:id,code', 'lenderVendor:id,name')
             ->orderByRaw('sheet_no IS NULL')->orderByDesc('sheet_no')->latest('borrowed_at')->latest('id');
         $request->whenFilled('status', fn ($v) => $query->where('status', strtoupper((string) $v)));
-        if ($s = $request->string('search')->trim()->value()) {
+        foreach (\App\Support\LooseSearch::words($request->string('search')->value()) as $s) {
             $query->where(fn ($q) => $q->where('number', 'like', "%{$s}%")->orWhere('lender_name', 'like', "%{$s}%")
                 ->orWhere('description_raw', 'like', "%{$s}%")->orWhere('in_doc_no', 'like', "%{$s}%")->orWhere('out_doc_no', 'like', "%{$s}%")
                 ->orWhere('condition_note', 'like', "%{$s}%"));

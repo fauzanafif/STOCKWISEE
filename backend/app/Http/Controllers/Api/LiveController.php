@@ -36,6 +36,11 @@ class LiveController extends Controller
             ['purchase_order_quotes', ['MAX(updated_at)', 'COUNT(*)']],
             ['purchase_order_approvals', ['MAX(id)']],
             ['ppb_approvals', ['MAX(id)']],
+            // a Draft Purchase Information sent to / decided by the Direktur (not each price typed in it)
+            ['price_list_drafts', ['MAX(submitted_at)', "SUM(CASE WHEN status = 'WAITING' THEN 1 ELSE 0 END)"]],
+            // a Manufacturing / Disassembly Order sent to / decided in the approval
+            ['mrp_productions', ['MAX(updated_at)', 'COUNT(*)']],
+            ['disassembly_orders', ['MAX(updated_at)', 'COUNT(*)']],
             ['ppb_drafts', ['MAX(updated_at)', 'COUNT(*)']],
             ['ppb_draft_lines', ['MAX(updated_at)', 'COUNT(*)']],
         ],
@@ -65,7 +70,8 @@ class LiveController extends Controller
             '(SELECT MAX(updated_at) FROM notifications WHERE notifiable_id = '.(int) $user->id.')',
             '(SELECT COUNT(*) FROM notifications WHERE notifiable_id = '.(int) $user->id.' AND read_at IS NULL)',
         ];
-        $select = collect($parts)->map(fn ($cols, $area) => "CONCAT_WS('|', ".implode(', ', $cols).") AS `{$area}`")->implode(', ');
+        // the alias quoted by the driver's own grammar (`x` on MySQL, "x" on PostgreSQL)
+        $select = collect($parts)->map(fn ($cols, $area) => "CONCAT_WS('|', ".implode(', ', $cols).') AS '.DB::getQueryGrammar()->wrap($area))->implode(', ');
         if (DB::getDriverName() === 'sqlite') {
             $select = collect($parts)->map(fn ($cols, $area) => '('.implode(" || '|' || ", array_map(fn ($c) => "IFNULL({$c}, '')", $cols)).") AS \"{$area}\"")->implode(', ');
         }

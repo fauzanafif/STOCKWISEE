@@ -6,7 +6,9 @@ use App\Http\Controllers\Controller;
 use App\Models\PurchaseOrder;
 use App\Models\PurchaseOrderItem;
 use App\Services\Export\DocumentPrintRenderer;
+use App\Services\PoDraftService;
 use App\Services\PurchaseOrderService;
+use App\Support\PoHeader;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\Response;
@@ -48,18 +50,19 @@ class PurchaseOrderController extends Controller
         $request->whenFilled('source', fn ($v) => $v === 'accurate' ? $query->whereNotNull('purchase_orders.accurate_po_id') : ($v === 'internal' ? $query->whereNull('purchase_orders.accurate_po_id') : null));
         // free text, word by word: every word must be found somewhere on this
         // line — no. PO, vendor, barang (kode / nama), no. PPB, no. RI, divisi, or notes
-        foreach (preg_split('/\s+/', $request->string('search')->trim()->value(), -1, PREG_SPLIT_NO_EMPTY) as $w) {
+        foreach (\App\Support\LooseSearch::words($request->string('search')->value()) as $w) {
             $query->where(fn ($q) => $q->where('purchase_orders.number', 'like', "%{$w}%")
                 ->orWhere('purchase_orders.notes', 'like', "%{$w}%")
                 ->orWhereHas('purchaseOrder.vendor', fn ($v) => $v->where('name', 'like', "%{$w}%")->orWhere('code', 'like', "%{$w}%"))
                 ->orWhereHas('vendor', fn ($v) => $v->where('name', 'like', "%{$w}%")->orWhere('code', 'like', "%{$w}%"))
                 ->orWhereLoose('purchase_order_items.description_raw', $w)
                 ->orWhereHas('item', fn ($it) => $it->where('code', 'like', "%{$w}%")->orWhereLoose('description', $w))
+                ->orWhereIn('purchase_order_items.item_id', \App\Models\ItemAlias::itemIds($w))
                 ->orWhereHas('accuratePpb', fn ($p) => $p->where('no_ppb', 'like', "%{$w}%")->orWhere('divisi', 'like', "%{$w}%"))
                 ->orWhereHas('approvedPpb', fn ($p) => $p->where('no_ppb', 'like', "%{$w}%"))
                 ->orWhereHas('riLines', fn ($r) => $r->where('no_ri', 'like', "%{$w}%")));
         }
-        $query->orderByDesc('purchase_orders.created_at')->orderBy('purchase_order_items.accurate_seq');
+        $query->orderByDesc('purchase_orders.created_at')->orderBy('purchase_order_items.accurate_seq')->orderBy('purchase_order_items.id');
         $page = $query->paginate(min((int) $request->integer('per_page', 20), 100))->withQueryString();
         // was this line's PPB approved before PO? (PO_TANPA_APPROVAL = Accurate made the PO first — shown in red)
         $approval = \App\Services\PpbApprovalService::statusFor(collect($page->items())->map(fn ($l) => ($l->accuratePpb ?? $l->approvedPpb)?->no_ppb));
@@ -92,34 +95,25 @@ class PurchaseOrderController extends Controller
      * NPBG/PPB manual entries, just via a real FK here instead of a free-text
      * kode_barang column.
      */
+    /** POST /purchase-orders — items ordered directly: vendor & price from the Purchase Information, one PO per vendor. */
     public function store(Request $request): JsonResponse
     {
         $data = $request->validate([
-            'vendor_id' => ['required', 'integer', 'exists:vendors,id'],
             'site_id' => ['required', 'integer', 'exists:sites,id'],
             'date' => ['required', 'date'],
             'expected_date' => ['nullable', 'date'],
             'notes' => ['nullable', 'string'],
-            'items' => ['required', 'array', 'min:1'],
-            'items.*.item_id' => ['nullable', 'integer', 'exists:items,id'],
-            'items.*.description_raw' => ['required', 'string', 'max:400'],
+            ...\Illuminate\Support\Arr::except(PoHeader::rules(), ['site_id', 'date']),
+            'items' => ['required', 'array', 'min:1', 'max:200'],
+            'items.*.item_id' => ['required', 'integer', 'exists:items,id'],
             'items.*.qty' => ['required', 'numeric', 'min:0.01'],
-            'items.*.unit_id' => ['nullable', 'integer', 'exists:units,id'],
-            'items.*.unit_price' => ['required', 'numeric', 'min:0'],
             // the user confirmed it is not the same PO as a recent look-alike (DuplicateGuard)
             'allow_duplicate' => ['sometimes', 'boolean'],
-        ]);
-        $allowDuplicate = (bool) ($data['allow_duplicate'] ?? false);
-        unset($data['allow_duplicate']);
+        ], ['items.*.item_id.required' => 'Pilih barang dari Master Produk; PO harus melalui Purchase Information.']);
+        $pos = app(PoDraftService::class)->createFromItems($request->user(), $data['items'], \Illuminate\Support\Arr::except($data, ['items', 'allow_duplicate']), (bool) ($data['allow_duplicate'] ?? false));
 
-        // never the same PO twice (two admins, one need)
-        $po = \App\Support\DuplicateGuard::locked('po', 'vendor-'.$data['vendor_id'], function () use ($request, $data, $allowDuplicate) {
-            \App\Support\DuplicateGuard::refuse(\App\Support\DuplicateGuard::po($data), $allowDuplicate);
-
-            return $this->service->create($request->user(), $data);
-        });
-
-        return $this->show($po->fresh());
+        return response()->json(['data' => array_map(fn ($po) => ['id' => $po->id, 'number' => $po->number, 'vendor_id' => $po->vendor_id,
+            'total' => (float) $po->total, 'lines' => $po->items()->count()], $pos)], 201);
     }
 
     public function show(PurchaseOrder $purchaseOrder): JsonResponse
@@ -131,6 +125,10 @@ class PurchaseOrderController extends Controller
 
         $user = request()->user();
         $approval = PurchaseOrderService::approvalStatus($purchaseOrder);
+        // STOCKWISE PO: when each price was last updated (Purchase Information) and what the item was bought at before
+        $itemIds = $purchaseOrder->accurate_po_id === null ? $purchaseOrder->items->pluck('item_id')->filter()->unique()->values()->all() : [];
+        $updates = \App\Services\PriceListService::lastUpdates($itemIds, $purchaseOrder->items->map(fn ($l) => $l->vendor_id ?? $purchaseOrder->vendor_id)->filter()->unique()->values()->all());
+        $bought = PoDraftController::history($itemIds, $purchaseOrder->id);
 
         return response()->json(['data' => $this->row($purchaseOrder) + [
             // STOCKWISE PO: Direktur approval (MENUNGGU_DIREKTUR / DIKEMBALIKAN / DISETUJUI) and its log
@@ -145,6 +143,8 @@ class PurchaseOrderController extends Controller
             'can_upload_proof' => $user && $purchaseOrder->accurate_po_id === null && ($user->hasPermission('po.send') || $user->hasPermission('po.create'))
                 && in_array($purchaseOrder->status, ['APPROVED', 'SENT', 'DIBELI', 'PARTIAL_RECEIVED', 'RECEIVED'], true),
             'vendor' => $purchaseOrder->vendor?->only('id', 'name'),
+            'supplier_address' => ($purchaseOrder->supplier_address ?? null) ?: ($purchaseOrder->accurate_po_id === null ? $purchaseOrder->vendor?->address : null),
+            'ship_to_ready' => PoHeader::ready(), 'ship_to_name' => $purchaseOrder->ship_to_name ?? null, 'ship_to_address' => $purchaseOrder->ship_to_address ?? null,
             // every vendor of its lines (one PO number may hold items of several vendors)
             'vendors' => $purchaseOrder->items->map(fn ($l) => $l->vendor ?? $purchaseOrder->vendor)->filter()->unique('id')->values()->map->only('id', 'name'),
             'expected_date' => $purchaseOrder->expected_date?->toDateString(),
@@ -158,6 +158,11 @@ class PurchaseOrderController extends Controller
                 // STOCKWISE PO only (Accurate's has no pick); a "Menunggu PO" entry has no vendor yet
                 'director_pick' => $purchaseOrder->accurate_po_id === null && $purchaseOrder->status !== \App\Services\PpbApprovalService::WAITING
                     ? \App\Services\PoDraftService::directorPick($l, $purchaseOrder->vendor_id) : null,
+                // ordered in a unit whose content varies: counted at receipt; what was requested, in the item's own unit
+                'variable' => $purchaseOrder->accurate_po_id === null && $l->item && $l->unit && app(\App\Services\UomConverter::class)->mode(\App\Models\Item::find($l->item_id), $l->unit) === \App\Services\UomConverter::VARIABLE,
+                'requested_base_qty' => isset($l->requested_base_qty) ? (float) $l->requested_base_qty : null,
+                'price_updates' => $updates[$l->item_id.':'.($l->vendor_id ?? $purchaseOrder->vendor_id)] ?? [],
+                'price_history' => $bought[$l->item_id] ?? [],
                 // Accurate's own PODET.REQID/REQSEQ chain — which PPB (REQUISITIONDET) this line was raised from, and which RI lines received against it.
                 'source_ppb' => ($src = $l->accuratePpb ?? $l->approvedPpb) ? ['id' => $src->id, 'no_ppb' => $src->no_ppb] : null,
                 'received_via' => $l->riLines->map(fn ($r) => ['id' => $r->id, 'no_ri' => $r->no_ri, 'kuantitas' => $r->kuantitas, 'tgl_ri' => $r->tgl_ri?->toDateString()]),
@@ -176,7 +181,7 @@ class PurchaseOrderController extends Controller
      * positioned to match the real Accurate template (Template\PO.frf, A4
      * portrait 210×297mm) — coordinates read out of that file's binary, see
      * NpbgController::print(). Fields the template has but this app doesn't
-     * track (Ship To, Terms of Payment, Ship Via, Inclusive Tax, Discount,
+     * track (Terms of Payment, Ship Via, Inclusive Tax, Discount,
      * Freight, amount-in-words) are left blank rather than invented.
      */
     public function print(Request $request, PurchaseOrder $purchaseOrder, DocumentPrintRenderer $renderer): Response
@@ -256,7 +261,12 @@ class PurchaseOrderController extends Controller
                 ['x' => 120.7, 'y' => 2.6, 'w' => 73.6, 'h' => 6.3, 'text' => 'PURCHASE ORDER', 'size' => 10, 'bold' => true, 'align' => 'center', 'static' => true],
                 ['x' => 6.3, 'y' => 19.3, 'w' => 19, 'text' => 'Supplier', 'bold' => true, 'static' => true],
                 ['x' => 25.9, 'y' => 19.3, 'w' => 91.0, 'text' => $vendors->count() > 1 ? $vendors->pluck('name')->implode(', ') : $purchaseOrder->vendor?->name],
-                ['x' => 25.9, 'y' => 23.3, 'w' => 91.0, 'h' => 8.2, 'text' => $vendors->count() > 1 ? null : $purchaseOrder->vendor?->address],
+                ['x' => 25.9, 'y' => 23.3, 'w' => 91.0, 'h' => 8.2, 'text' => $vendors->count() > 1 ? null : (($purchaseOrder->supplier_address ?? null) ?: $purchaseOrder->vendor?->address)],
+                ...(filled($purchaseOrder->ship_to_name ?? null) ? [
+                    ['x' => 6.3, 'y' => 31.8, 'w' => 19, 'text' => 'Ship To', 'bold' => true, 'static' => true],
+                    ['x' => 25.9, 'y' => 31.8, 'w' => 91.0, 'text' => $purchaseOrder->ship_to_name],
+                    ['x' => 25.9, 'y' => 35.5, 'w' => 91.0, 'h' => 7.5, 'text' => $purchaseOrder->ship_to_address],
+                ] : []),
                 ['x' => 124.4, 'y' => 10.8, 'w' => 26.5, 'text' => 'PO Date', 'bold' => true, 'static' => true],
                 ['x' => 155.3, 'y' => 10.6, 'w' => 34.9, 'text' => $fmtDate($purchaseOrder->date)],
                 ['x' => 124.4, 'y' => 16.1, 'w' => 26.5, 'text' => 'PO Number', 'bold' => true, 'static' => true],
@@ -316,7 +326,11 @@ class PurchaseOrderController extends Controller
             'vendor_id' => ['required', 'integer', 'exists:vendors,id'],
             'expected_date' => ['nullable', 'date'],
             'notes' => ['nullable', 'string', 'max:2000'],
+            ...\Illuminate\Support\Arr::only(PoHeader::rules(), ['supplier_address', 'ship_to_name', 'ship_to_address']),
             'lines' => ['required', 'array', 'min:1'],
+            // items taken out: a Purchase Request's one waits for a PO again
+            'removed_line_ids' => ['nullable', 'array'],
+            'removed_line_ids.*' => ['integer'],
             'lines.*.id' => ['required', 'integer'],
             'lines.*.qty' => ['required', 'numeric', 'min:0.01'],
             'lines.*.unit_price' => ['required', 'numeric', 'min:0'],
@@ -362,7 +376,7 @@ class PurchaseOrderController extends Controller
     {
         $data = $request->validate(['reason' => ['required', 'string', 'max:255']]);
 
-        return $this->show($this->service->cancel($purchaseOrder, $data['reason']));
+        return $this->show($this->service->cancel($purchaseOrder, $data['reason'], $request->user()));
     }
 
     /** Comma-join of a distinct, non-empty collection — a PO with several lines can span several PPB/RI documents. */

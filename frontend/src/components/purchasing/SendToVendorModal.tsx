@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Copy, Loader2, Mail, MessageCircle, TriangleAlert } from 'lucide-react'
+import { Copy, FileText, Loader2, Mail, MessageCircle, TriangleAlert, Upload } from 'lucide-react'
 import { api, apiErrorMessage } from '@/lib/api'
 import { toast } from '@/lib/notify'
+import { useUploadPoProof } from '@/features/purchasing/api'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -25,19 +26,26 @@ interface Share {
 const privateBase = (u: string) => /^https?:\/\/(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/i.test(u)
 
 /**
- * Send a PO to its vendor: by email (the PDF attached) or WhatsApp (a message with a signed link to the PDF,
- * valid for some days, that opens without logging in). An approved PO becomes Sent; every sending is in its Audit.
+ * Send PO: by WhatsApp (a message with a signed link to the PDF, valid for some days, that opens without logging
+ * in), by email (the PDF attached), or upload the proof of purchase (bought outside WhatsApp / email: the PO becomes
+ * Purchased). A PO sent becomes Sent; every sending is in its Audit.
  */
-export function SendToVendorModal({ poId, number, onClose }: { poId: number; number: string; onClose: () => void }) {
+export function SendToVendorModal({ poId, number, proofName, onClose }: {
+  poId: number; number: string; onClose: () => void
+  /** the proof it has already (a new one replaces it) */
+  proofName?: string | null
+}) {
   const qc = useQueryClient()
   const share = useQuery({ queryKey: ['po', poId, 'vendor-share'], queryFn: async () => (await api.get<{ data: Share }>(`/api/purchase-orders/${poId}/vendor-share`)).data.data })
-  const [channel, setChannel] = useState<'whatsapp' | 'email'>('whatsapp')
+  const [channel, setChannel] = useState<'whatsapp' | 'email' | 'proof'>('whatsapp')
   const [vendorId, setVendorId] = useState<number | ''>('')
   const [to, setTo] = useState('')
   const [subject, setSubject] = useState('')
   const [message, setMessage] = useState('')
   const [save, setSave] = useState(true)
+  const [file, setFile] = useState<File | null>(null)
   const [err, setErr] = useState<string | null>(null)
+  const upload = useUploadPoProof(poId)
   const s = share.data
   const vendor = s?.vendors.find((v) => v.id === vendorId)
 
@@ -49,6 +57,7 @@ export function SendToVendorModal({ poId, number, onClose }: { poId: number; num
     setMessage(s.message)
   }, [s])
   useEffect(() => {
+    if (channel === 'proof') return
     setTo((channel === 'email' ? vendor?.email : vendor?.phone) ?? '')
     if (vendor && s) setMessage(s.message.replace(/^Yth\. [^,]*,/, `Yth. ${vendor.name},`))
   }, [channel, vendorId]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -59,8 +68,17 @@ export function SendToVendorModal({ poId, number, onClose }: { poId: number; num
     })).data.data,
   })
   const saved = channel === 'email' ? vendor?.email : vendor?.phone
+  const pick = (f?: File) => {
+    setErr(null)
+    if (f && f.size > 15 * 1024 * 1024) return setErr('The file may be 15 MB at most.')
+    setFile(f ?? null)
+  }
   const submit = () => {
     setErr(null)
+    if (channel === 'proof') {
+      if (!file) return setErr('Choose the proof: a photo or a PDF.')
+      return upload.mutate(file, { onSuccess: onClose, onError: (e) => setErr(apiErrorMessage(e)) })
+    }
     if (!to.trim()) return setErr(channel === 'email' ? 'Fill in the vendor email.' : 'Fill in the vendor WhatsApp number.')
     // a window opened now (not after the answer) is not stopped by the browser's popup blocker
     const win = channel === 'whatsapp' ? window.open('about:blank', '_blank') : null
@@ -81,25 +99,40 @@ export function SendToVendorModal({ poId, number, onClose }: { poId: number; num
   }
 
   return (
-    <Modal open onClose={onClose} title={`Send ${number} to vendor`} className="max-w-lg"
+    <Modal open onClose={onClose} title={`Send PO · ${number}`} className="max-w-lg"
       footer={<>
         <Button variant="outline" size="sm" onClick={onClose}>Cancel</Button>
-        <Button size="sm" disabled={send.isPending || !s || (channel === 'email' && !s.mail_ready)} onClick={submit}>
-          {send.isPending ? <Loader2 className="size-4 animate-spin" /> : channel === 'email' ? <Mail className="size-4" /> : <MessageCircle className="size-4" />}
-          {channel === 'email' ? 'Send email' : 'Open WhatsApp'}
+        <Button size="sm" disabled={send.isPending || upload.isPending || (channel !== 'proof' && !s) || (channel === 'email' && !s?.mail_ready)} onClick={submit}>
+          {send.isPending || upload.isPending ? <Loader2 className="size-4 animate-spin" /> : channel === 'proof' ? <Upload className="size-4" /> : channel === 'email' ? <Mail className="size-4" /> : <MessageCircle className="size-4" />}
+          {channel === 'proof' ? 'Upload proof' : channel === 'email' ? 'Send email' : 'Send via WhatsApp'}
         </Button>
       </>}>
-      {share.isLoading || !s ? <div className="flex h-32 items-center justify-center"><Loader2 className="size-5 animate-spin text-muted-foreground" /></div> : (
-        <div className="space-y-4">
-          <div role="tablist" aria-label="Send by" className="grid grid-cols-2 gap-1 rounded-lg border bg-muted/40 p-1">
-            {([['whatsapp', 'WhatsApp', MessageCircle], ['email', 'Email', Mail]] as const).map(([k, label, Icon]) => (
-              <button key={k} type="button" role="tab" aria-selected={channel === k} onClick={() => setChannel(k)}
-                className={cn('flex h-9 items-center justify-center gap-1.5 rounded-md text-sm font-medium', channel === k ? 'bg-card shadow-sm text-primary' : 'text-muted-foreground hover:text-foreground')}>
-                <Icon className="size-4" />{label}
-              </button>
-            ))}
-          </div>
+      {/* the ways to send it */}
+      <div role="tablist" aria-label="Send by" className="mb-4 grid grid-cols-3 gap-1 rounded-lg border bg-muted/40 p-1">
+        {([['whatsapp', 'WhatsApp', MessageCircle], ['email', 'Email', Mail], ['proof', 'Upload proof', Upload]] as const).map(([k, label, Icon]) => (
+          <button key={k} type="button" role="tab" aria-selected={channel === k} onClick={() => { setChannel(k); setErr(null) }}
+            className={cn('flex h-9 items-center justify-center gap-1.5 rounded-md text-sm font-medium', channel === k ? 'bg-card shadow-sm text-primary' : 'text-muted-foreground hover:text-foreground')}>
+            <Icon className="size-4 shrink-0" />{label}
+          </button>
+        ))}
+      </div>
 
+      {channel === 'proof' ? (
+        <div className="space-y-3">
+          <label className="flex cursor-pointer flex-col items-center gap-1.5 rounded-lg border border-dashed px-4 py-8 text-center text-sm transition-colors focus-within:ring-2 focus-within:ring-primary/30 hover:bg-muted/40">
+            {file ? <FileText className="size-6 text-primary" /> : <Upload className="size-6 text-muted-foreground" />}
+            <span className="max-w-full break-words font-medium">{file ? file.name : 'Choose a photo or PDF'}</span>
+            <span className="text-xs text-muted-foreground">{file ? 'Click to choose another file' : 'Purchase receipt / invoice, 15 MB at most'}</span>
+            <input type="file" className="sr-only" aria-label="Purchase proof" accept="image/png,image/jpeg,image/webp,application/pdf" onChange={(e) => pick(e.target.files?.[0])} />
+          </label>
+          <p className="text-xs text-muted-foreground">
+            {proofName ? <>This PO already has a proof ({proofName}): the new file replaces it.</> : 'Once uploaded, the PO becomes "Purchased" and waits for its Receipt.'}
+          </p>
+          {err && <p role="alert" className="text-sm text-destructive">{err}</p>}
+        </div>
+      ) : share.isError ? <p role="alert" className="text-sm text-destructive">{apiErrorMessage(share.error)}</p>
+      : share.isLoading || !s ? <div className="flex h-32 items-center justify-center"><Loader2 className="size-5 animate-spin text-muted-foreground" /></div> : (
+        <div className="space-y-4">
           {channel === 'email' && !s.mail_ready && (
             <p className="flex gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
               <TriangleAlert className="mt-0.5 size-4 shrink-0" />

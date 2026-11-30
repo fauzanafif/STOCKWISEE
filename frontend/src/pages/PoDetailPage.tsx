@@ -1,7 +1,10 @@
 import { DirectorPickTag } from '@/components/DirectorPickTag'
+import { Trash2 } from 'lucide-react'
+import { usePriceReference } from '@/features/priceList/api'
+import { LastUpdate } from '@/components/purchasing/LastUpdate'
 import { useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { openPoProof, useCompletePo, usePo, usePoAction, useUploadPoProof, useVendors, type PoLine, type PurchaseOrder } from '@/features/purchasing/api'
+import { openPoProof, useCompletePo, usePo, usePoAction, useUploadPoProof, type PoLine, type PurchaseOrder } from '@/features/purchasing/api'
 import { useAuth } from '@/auth/AuthContext'
 import { apiErrorMessage } from '@/lib/api'
 import { DataTable, type Column } from '@/components/DataTable'
@@ -18,11 +21,11 @@ import { DetailFallback } from '@/components/DetailFallback'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Modal } from '@/components/ui/modal'
-import { Select } from '@/components/ui/select'
 import { invalidTo } from '@/lib/notify'
 import { QtyProgress } from '@/components/QtyProgress'
 import { SmartButtons } from '@/components/documents/SmartButtons'
 import { Chatter } from '@/components/documents/Chatter'
+import { LinePriceInfo, PoUnitNote } from '@/components/purchasing/LinePriceInfo'
 import { SendToVendorModal } from '@/components/purchasing/SendToVendorModal'
 
 const rupiah = (n: number) => 'Rp ' + Number(n).toLocaleString('id-ID')
@@ -32,8 +35,8 @@ const lineColumns: Column<PoLine>[] = [
   { key: 'desc', header: 'Description', cell: (l) => <>{l.description}<DirectorPickTag pick={l.director_pick} /></>, className: 'min-w-[16rem]' },
   // one PO number may hold items of several vendors
   { key: 'vendor', header: 'Vendor', cell: (l) => <span className="whitespace-nowrap">{l.vendor_name ?? ''}</span> },
-  { key: 'qty', header: 'Qty', cell: (l) => <>{`${l.qty} ${l.unit ?? ''}`}<InBaseUom qty={l.qty} ratio={l.unit_ratio} base={l.base_unit} /></>, className: 'whitespace-nowrap text-right' },
-  { key: 'price', header: 'Price', cell: (l) => rupiah(l.unit_price), className: 'whitespace-nowrap text-right tabular-nums' },
+  { key: 'qty', header: 'Qty', cell: (l) => <>{`${l.qty} ${l.unit ?? ''}`}<InBaseUom qty={l.qty} ratio={l.unit_ratio} base={l.base_unit} /><PoUnitNote line={l} /></>, className: 'whitespace-nowrap text-right' },
+  { key: 'price', header: 'Price', cell: (l) => <>{rupiah(l.unit_price)}{l.unit && <span className="text-xs text-muted-foreground"> · 1 {l.unit}</span>}<LinePriceInfo line={l} vendor={l.vendor_name} /></>, className: 'whitespace-nowrap text-right tabular-nums' },
   { key: 'total', header: 'Subtotal', cell: (l) => rupiah(l.line_total), className: 'whitespace-nowrap text-right tabular-nums' },
   // ordered / received so far (STOCKWISE count or the Accurate RI lines): a partial delivery reads "10/5"
   {
@@ -114,9 +117,9 @@ export function PoDetailPage() {
         {!isFromAccurate && po.status === 'DRAFT' && !stockwise && hasPermission('po.approve') && (
           <Button size="sm" disabled={action.isPending} onClick={() => run('approve')}>Approve</Button>
         )}
-        {/* by WhatsApp or email; an approved PO becomes Sent, a later one may be sent again */}
+        {/* Send PO: by WhatsApp, email or the upload of its proof; a PO sent before may be sent again */}
         {!isFromAccurate && ['APPROVED', 'SENT', 'DIBELI', 'PARTIAL_RECEIVED', 'RECEIVED'].includes(po.status) && hasPermission('po.send') && (
-          <Button size="sm" variant={po.status === 'APPROVED' ? 'default' : 'outline'} onClick={() => setSending(true)}>{po.status === 'APPROVED' ? 'Send to Vendor' : 'Send again'}</Button>
+          <Button size="sm" variant={po.status === 'APPROVED' ? 'default' : 'outline'} onClick={() => setSending(true)}>Send PO</Button>
         )}
         <PrintDocButton url={`/api/purchase-orders/${po.id}/print`} docType="po" />
         {!isFromAccurate && !['RECEIVED', 'CLOSED', 'CANCELLED', 'PARTIAL_RECEIVED'].includes(po.status) && hasPermission('po.cancel') && (
@@ -128,7 +131,7 @@ export function PoDetailPage() {
       </>}
     >
       <SmartButtons type="purchase_order" id={poId} />
-      {sending && <SendToVendorModal poId={po.id} number={po.number} onClose={() => setSending(false)} />}
+      {sending && <SendToVendorModal poId={po.id} number={po.number} proofName={po.proof ? po.proof.file_name ?? 'file' : null} onClose={() => setSending(false)} />}
       {err && <p className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">{err}</p>}
       {stockwise && <DirectorApproval po={po} onError={setErr} />}
       {!isFromAccurate && (po.can_upload_proof || po.proof) && <PurchaseProof po={po} onError={setErr} />}
@@ -140,6 +143,8 @@ export function PoDetailPage() {
           { label: 'Total', value: <span className="font-semibold tabular-nums">{rupiah(po.total)}</span> },
           { label: 'Created', value: new Date(po.created_at).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' }) },
           { label: 'Approved', value: po.approved_at ? new Date(po.approved_at).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' }) : '—' },
+          { label: 'Supplier address', value: po.supplier_address, hidden: !po.supplier_address },
+          { label: 'Ship to', value: <>{po.ship_to_name}{po.ship_to_address && <div className="text-xs text-muted-foreground">{po.ship_to_address}</div>}</>, hidden: !po.ship_to_name },
           { label: 'From Purchase Request', value: po.from_ppb_approval, hidden: !po.from_ppb_approval },
         ]} />
       </DocSection>
@@ -233,7 +238,7 @@ function DirectorApproval({ po, onError }: { po: PurchaseOrder; onError: (m: str
           </div>
           <div className="flex flex-wrap gap-2">
             {po.can_complete && (waitingEntry
-              ? <Button size="sm" asChild><Link to="/purchase-orders/draft">Open Price Quotation</Link></Button>
+              ? <Button size="sm" asChild><Link to="/purchase-orders/siap-po">Create PO from Purchase Information</Link></Button>
               : <Button size="sm" variant="outline" onClick={() => setCompleting(true)}>Correct & resubmit</Button>)}
             {po.can_approve && !rejecting && <>
               <Button size="sm" variant="outline" className="border-orange-300 text-orange-700 hover:bg-orange-50" disabled={action.isPending} onClick={() => setRejecting(true)}>Revise</Button>
@@ -258,28 +263,45 @@ function DirectorApproval({ po, onError }: { po: PurchaseOrder; onError: (m: str
 /** Purchasing fixes a STOCKWISE PO the Direktur sent back: its vendor (one PO = one vendor), qty and prices. */
 function CompletePoModal({ po, onClose }: { po: PurchaseOrder; onClose: () => void }) {
   const complete = useCompletePo(po.id)
-  const { data: vendors } = useVendors({ limit: 2000, is_active: '1' })
-  const [vendorId, setVendorId] = useState<number | ''>(po.vendor?.id ?? '')
+  // vendor and price are the Purchase Information's, as it is now
+  const ref = usePriceReference((po.items ?? []).flatMap((l) => (l.item_id ? [l.item_id] : [])))
   const [expected, setExpected] = useState(po.expected_date ?? '')
+  const [addr, setAddr] = useState({ supplier_address: po.supplier_address ?? '', ship_to_name: po.ship_to_name ?? '', ship_to_address: po.ship_to_address ?? '' })
   const [lines, setLines] = useState(() => (po.items ?? []).map((l) => ({
-    id: l.id, code: l.item_code, description: l.description, unit: l.unit, qty: String(Number(l.qty)), price: String(Number(l.unit_price) || ''),
+    id: l.id, code: l.item_code, description: l.description, unit: l.unit, qty: String(Number(l.qty)), item_id: l.item_id ?? null, oldPrice: Number(l.unit_price), ppb: l.source_ppb?.no_ppb ?? null,
   })))
+  // taken out of the PO: a Purchase Request's item waits in Orders again
+  const [removed, setRemoved] = useState<typeof lines>([])
   const [err, setErr] = useState<string | null>(null)
   const num = (v: string) => Number(v.trim().replace(',', '.'))
-  const total = lines.reduce((t, l) => t + (num(l.qty) || 0) * (num(l.price) || 0), 0)
+  const piOf = (l: { item_id: number | null }) => (l.item_id ? (ref.data?.[l.item_id] ?? []).find((p) => p.preferred && p.status === 'ACTIVE') : undefined)
+  const priceOf = (l: (typeof lines)[number]) => piOf(l)?.price ?? 0
+  const vendorId = po.vendor?.id ?? lines.map((l) => piOf(l)?.vendor_id).find(Boolean)
+  // what cannot stay in this PO: no PI, or the Director's vendor / unit is another now
+  const problemOf = (l: (typeof lines)[number]) => {
+    const pi = piOf(l)
+    if (!pi) return 'No Purchase Information approved by the Director'
+    if (pi.vendor_id !== vendorId) return `Director's vendor is now ${pi.vendor}: remove it, then order it again`
+    if (pi.unit && l.unit && pi.unit !== l.unit) return `Purchase Information is per ${pi.unit} now: remove it, then order it again`
+    return null
+  }
+  const total = lines.reduce((t, l) => t + (num(l.qty) || 0) * priceOf(l), 0)
   const set = (i: number, patch: Partial<(typeof lines)[number]>) => setLines((ls) => ls.map((x, j) => (j === i ? { ...x, ...patch } : x)))
   const submit = () => {
     setErr(null)
-    if (!vendorId) return invalidTo(setErr, 'Select this PO vendor.')
-    if (lines.some((l) => !(num(l.qty) > 0) || !(num(l.price) >= 0) || l.price.trim() === '')) return invalidTo(setErr, 'Fill in qty (> 0) and price for each item.')
+    const stuck = lines.find((l) => problemOf(l))
+    if (stuck) return invalidTo(setErr, `${stuck.description}: ${problemOf(stuck)}.`)
+    if (lines.some((l) => !(num(l.qty) > 0))) return invalidTo(setErr, 'Fill in qty (> 0) for each item.')
     complete.mutate({
-      vendor_id: Number(vendorId), expected_date: expected || null,
-      lines: lines.map((l) => ({ id: l.id, qty: num(l.qty), unit_price: num(l.price) })),
+      vendor_id: vendorId ?? null, expected_date: expected || null,
+      ...(po.ship_to_ready ? { supplier_address: addr.supplier_address.trim() || null, ship_to_name: addr.ship_to_name.trim() || null, ship_to_address: addr.ship_to_address.trim() || null } : {}),
+      lines: lines.map((l) => ({ id: l.id, qty: num(l.qty), unit_price: priceOf(l) })),
+      removed_line_ids: removed.map((l) => l.id),
     }, { onSuccess: onClose, onError: (e) => setErr(apiErrorMessage(e)) })
   }
   return (
     <Modal open onClose={onClose} title={`Complete ${po.number}`} className="max-w-5xl"
-      description="Vendor and price of each item, then the PO goes back to the Director. One PO per vendor."
+      description="Quantities and items; then the PO goes back to the Director. Vendor and price follow the Purchase Information: a wrong price is corrected there."
       footer={<>
         <span className="mr-auto text-sm font-medium">Total {rupiah(total)}</span>
         <Button variant="outline" size="sm" onClick={onClose}>Cancel</Button>
@@ -287,13 +309,12 @@ function CompletePoModal({ po, onClose }: { po: PurchaseOrder; onClose: () => vo
       </>}>
       <div className="space-y-4">
         <div className="grid gap-3 sm:grid-cols-2">
-          <div className="space-y-1"><Label htmlFor="cp-vendor">Vendor *</Label>
-            <Select id="cp-vendor" value={vendorId} onChange={(e) => setVendorId(e.target.value ? Number(e.target.value) : '')}>
-              <option value="">Select vendor…</option>
-              {(vendors ?? []).map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}
-            </Select>
-          </div>
+          <div className="space-y-1"><Label>Vendor (Purchase Information)</Label><div className="flex h-9 items-center text-sm font-medium">{po.vendor?.name ?? lines.map((l) => piOf(l)?.vendor).find(Boolean) ?? '—'}</div></div>
           <div className="space-y-1"><Label htmlFor="cp-exp">Estimated arrival</Label><Input id="cp-exp" type="date" value={expected} onChange={(e) => setExpected(e.target.value)} /></div>
+          {po.ship_to_ready && (['supplier_address', 'ship_to_name', 'ship_to_address'] as const).map((k) => (
+            <div key={k} className="space-y-1"><Label htmlFor={`cp-${k}`}>{{ supplier_address: 'Supplier address', ship_to_name: 'Ship to', ship_to_address: 'Ship to address' }[k]}</Label>
+              <Input id={`cp-${k}`} maxLength={k === 'ship_to_name' ? 150 : 255} value={addr[k]} onChange={(e) => setAddr((a) => ({ ...a, [k]: e.target.value }))} /></div>
+          ))}
         </div>
         <div className="overflow-x-auto rounded-lg border">
           <table className="w-full min-w-[640px] text-sm">
@@ -302,23 +323,37 @@ function CompletePoModal({ po, onClose }: { po: PurchaseOrder; onClose: () => vo
                 <th className="w-10 px-3 py-2.5 text-center font-medium">No</th>
                 <th className="min-w-[14rem] px-3 py-2.5 font-medium">Item</th>
                 <th className="px-3 py-2.5 text-right font-medium">Qty</th>
-                <th className="px-3 py-2.5 text-right font-medium">Price (Rp)</th>
+                <th className="px-3 py-2.5 text-right font-medium">Price (PI)</th>
                 <th className="px-3 py-2.5 text-right font-medium">Subtotal</th>
+                <th className="w-10" />
               </tr>
             </thead>
             <tbody className="divide-y">
               {lines.map((l, i) => (
                 <tr key={l.id} className="align-top even:bg-muted/20">
                   <td className="px-3 py-2.5 text-center tabular-nums text-muted-foreground">{i + 1}</td>
-                  <td className="px-3 py-2.5"><div className="font-medium">{l.description}</div><div className="text-[13px] text-muted-foreground">{[l.code, l.unit].filter(Boolean).join(' · ')}</div></td>
+                  <td className="px-3 py-2.5"><div className="font-medium">{l.description}</div><div className="text-[13px] text-muted-foreground">{[l.code, l.unit].filter(Boolean).join(' · ')}</div>{!ref.isLoading && problemOf(l) && <div className="text-xs text-red-700">{problemOf(l)}</div>}</td>
                   <td className="px-3 py-2"><Input className="ml-auto h-9 w-24 text-right tabular-nums" inputMode="decimal" value={l.qty} aria-label={`Qty ${l.description}`} onChange={(e) => set(i, { qty: e.target.value })} /></td>
-                  <td className="px-3 py-2"><Input className="ml-auto h-9 w-32 text-right tabular-nums" inputMode="decimal" value={l.price} placeholder="price" aria-label={`Price ${l.description}`} onChange={(e) => set(i, { price: e.target.value })} /></td>
-                  <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums">{rupiah((num(l.qty) || 0) * (num(l.price) || 0))}</td>
+                  <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums">{piOf(l) ? rupiah(priceOf(l)) : '—'}{piOf(l) && l.oldPrice !== priceOf(l) && <div className="text-[11px] text-muted-foreground">was {rupiah(l.oldPrice)}</div>}
+                    {piOf(l) && <LastUpdate className="ml-auto" updates={piOf(l)!.updates} now={priceOf(l)} unit={piOf(l)!.unit} label={l.description} />}</td>
+                  <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums">{rupiah((num(l.qty) || 0) * priceOf(l))}</td>
+                  <td className="px-2 py-2.5"><button type="button" aria-label={`Remove ${l.description}`} disabled={lines.length === 1} title={lines.length === 1 ? 'A PO needs at least one item' : 'Take this item out of the PO'} className="text-muted-foreground hover:text-destructive disabled:opacity-30"
+                    onClick={() => { setRemoved((r) => [...r, l]); setLines((ls) => ls.filter((x) => x.id !== l.id)) }}><Trash2 className="size-4" /></button></td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
+        {removed.length > 0 && (
+          <ul className="space-y-1 rounded-lg border border-dashed p-3 text-sm">
+            {removed.map((l) => (
+              <li key={l.id} className="flex items-center justify-between gap-3">
+                <span className="min-w-0 truncate text-muted-foreground"><s>{l.description}</s> · {l.ppb ? `back to Orders (${l.ppb})` : 'removed'}</span>
+                <button type="button" className="shrink-0 text-primary hover:underline" onClick={() => { setLines((ls) => [...ls, l]); setRemoved((r) => r.filter((x) => x.id !== l.id)) }}>Undo</button>
+              </li>
+            ))}
+          </ul>
+        )}
         {err && <p className="text-sm text-destructive">{err}</p>}
       </div>
     </Modal>

@@ -34,7 +34,7 @@ class InventoryAnalyzer
         $fallback = (int) config('stockwise.engine.lead_time_threshold_fallback', 14);
 
         $invAgg = DB::table('inventory')
-            ->selectRaw('item_id, SUM(actual_qty) a, SUM(reserved_qty) r, MAX(stock_known) k')
+            ->selectRaw('item_id, SUM(actual_qty) a, SUM(reserved_qty) r, MAX(CASE WHEN stock_known THEN 1 ELSE 0 END) k')
             ->groupBy('item_id');
 
         /** @var Collection<int, object> $rows */
@@ -163,7 +163,7 @@ class InventoryAnalyzer
         if ($induk = $request->string('category_induk')->trim()->value()) {
             $rows = $rows->where('category_induk', $induk);
         }
-        if ($s = $request->string('search')->trim()->value()) {
+        foreach (\App\Support\LooseSearch::words($request->string('search')->value()) as $s) {
             $needle = mb_strtolower(LooseSearch::term($s));
             $rows = $rows->filter(fn ($r) => str_contains(mb_strtolower(LooseSearch::term((string) $r->item_code)), $needle)
                 || str_contains(mb_strtolower(LooseSearch::term((string) $r->item_description)), $needle));
@@ -173,7 +173,8 @@ class InventoryAnalyzer
         $dir = str_starts_with($sort, '-') ? 'desc' : 'asc';
         $col = ltrim($sort, '-');
         $rows = in_array($col, ['priority_score', 'deficit', 'selisih', 'available'], true)
-            ? $rows->sortBy($col, SORT_REGULAR, $dir === 'desc')->values()
+            // the item code settles equal scores (else the order would be whatever the database returned)
+            ? $rows->sortBy([[$col, $dir], ['item_code', 'asc']])->values()
             : $rows->sortBy('item_code')->values();
 
         return ['rows' => $rows, 'run' => [

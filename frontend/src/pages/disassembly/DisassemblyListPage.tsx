@@ -5,7 +5,8 @@ import { useAuth } from '@/auth/AuthContext'
 import { apiErrorMessage } from '@/lib/api'
 import { toast } from '@/lib/notify'
 import { DSA_STATUS, useDsaBom, useDsaStock, useDsaUsers, useDsas, useSaveDsa, type Dsa, type DsaDetail, type DsaItem } from '@/features/disassembly/api'
-import { fmtDate, fmtQty } from '@/features/mrp/api'
+import { bomText, fmtDate, fmtQty } from '@/features/mrp/api'
+import { MaterialRows, SourceChoice, materialLines, type MaterialRow, type OrderSource } from '@/components/mrp/OrderParts'
 import { Tabs } from '@/components/mrp/MrpParts'
 import { DsaItemPicker, DsaStatusBadge } from '@/components/disassembly/DsaParts'
 import { PageHeader } from '@/components/PageHeader'
@@ -21,13 +22,13 @@ import { Select } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
 
 type Scope = 'open' | 'done' | 'all'
-const SCOPE: Record<Scope, string | undefined> = { open: 'DRAFT,CONFIRMED,IN_PROGRESS,TO_CLOSE', done: 'DONE,CANCELLED', all: undefined }
+const SCOPE: Record<Scope, string | undefined> = { open: 'DRAFT,WAITING,CONFIRMED,IN_PROGRESS,TO_CLOSE', done: 'DONE,CANCELLED', all: undefined }
 
 const columns: Column<Dsa>[] = [
   { key: 'number', header: 'Document', cell: (o) => <span className="whitespace-nowrap text-[13px]">{o.number}</span> },
   {
     key: 'product', header: 'Product',
-    cell: (o) => <div className="leading-tight"><div className="font-medium">{o.product_name}</div><div className="text-xs text-muted-foreground">{o.product_code} · {o.bom_code} rev {o.bom_revision}</div></div>,
+    cell: (o) => <div className="leading-tight"><div className="font-medium">{o.product_name}</div><div className="text-xs text-muted-foreground">{o.product_code} · {bomText(o)}</div></div>,
   },
   { key: 'qty', header: 'Planned', className: 'text-right', cell: (o) => <span className="whitespace-nowrap tabular-nums">{fmtQty(o.planned_qty, 2)} <span className="text-muted-foreground">{o.base_unit}</span>{o.done_qty !== null && o.done_qty !== o.planned_qty && <div className="text-xs text-muted-foreground">done {fmtQty(o.done_qty, 2)}</div>}</span> },
   { key: 'wh', header: 'Warehouse', cell: (o) => <span className="text-muted-foreground">{o.source_warehouse ?? '-'}</span> },
@@ -40,7 +41,7 @@ const columns: Column<Dsa>[] = [
   },
 ]
 
-/** New / edit a Disassembly Order: a product with an active BoM, how many to take apart, and from which warehouse. */
+/** New / edit a Disassembly Order: a product (its active BoM, or without one), how many to take apart, and from which warehouse. */
 export function DsaFormModal({ open, onClose, order }: { open: boolean; onClose: () => void; order?: DsaDetail }) {
   const navigate = useNavigate()
   const save = useSaveDsa()
@@ -55,6 +56,11 @@ export function DsaFormModal({ open, onClose, order }: { open: boolean; onClose:
   const [err, setErr] = useState<string | null>(null)
   const bom = useDsaBom(product?.id ?? null)
   const stock = useDsaStock(product?.id ?? null)
+  // a new order: from the product's BoM or without one; the components typed in
+  const [from, setFrom] = useState<OrderSource>('BOM')
+  const [materials, setMaterials] = useState<MaterialRow[]>([])
+  const withoutBom = !order && from === 'NONE'
+  const clear = () => { setProduct(null); setSource(''); setMaterials([]) }
   const n = Number(qty.replace(',', '.'))
   const free = stock.data?.find((w) => String(w.id) === source)
 
@@ -68,10 +74,13 @@ export function DsaFormModal({ open, onClose, order }: { open: boolean; onClose:
     if (!product) return setErr('Select the product to take apart.')
     if (!(n > 0)) return setErr('Quantity must be more than 0.')
     if (!source) return setErr('Select the source warehouse.')
+    const { lines, error } = materialLines(materials)
+    if (error) return setErr(error)
+    if (withoutBom && lines.length === 0) return setErr('Without a BoM, add at least one component.')
     save.mutate({
       id: order?.id,
       data: {
-        ...(order ? {} : { item_id: product.id }),
+        ...(order ? {} : { item_id: product.id, without_bom: withoutBom, components: lines }),
         planned_qty: qty.replace(',', '.').trim(), source_warehouse_id: Number(source), dest_warehouse_id: dest ? Number(dest) : null,
         responsible_id: resp ? Number(resp) : null, notes: notes.trim() || null,
       },
@@ -82,17 +91,18 @@ export function DsaFormModal({ open, onClose, order }: { open: boolean; onClose:
   }
 
   return (
-    <Modal open={open} onClose={onClose} form title={order ? `Edit ${order.number}` : 'New Disassembly Order'}
+    <Modal open={open} onClose={onClose} form className="max-w-6xl" title={order ? `Edit ${order.number}` : 'New Disassembly Order'}
       footer={<><Button variant="outline" size="sm" onClick={onClose}>Cancel</Button><Button size="sm" disabled={save.isPending} onClick={submit}>{save.isPending && <Loader2 className="size-4 animate-spin" />} {order ? 'Save' : 'Create'}</Button></>}>
+      {!order && <SourceChoice value={from} onChange={(v) => { if (v !== from) { setFrom(v); clear(); setErr(null) } }} />}
       <div className="grid gap-3 sm:grid-cols-2">
         <div className="space-y-1 sm:col-span-2">
           <span className="text-xs text-muted-foreground">Product to take apart</span>
           {product ? (
             <div className="flex items-center justify-between gap-2 rounded-md border px-3 py-2">
-              <div><div className="font-medium">{product.description}</div><div className="text-xs text-muted-foreground">{product.code} · Base UOM {product.unit}{bom.data ? ` · BoM ${bom.data.code} rev ${bom.data.revision}` : ''}</div></div>
-              {!order && <Button variant="ghost" size="sm" aria-label="Change product" onClick={() => { setProduct(null); setSource('') }}><X className="size-4" /></Button>}
+              <div><div className="font-medium">{product.description}</div><div className="text-xs text-muted-foreground">{product.code} · Base UOM {product.unit}{bom.data && !withoutBom ? ` · BoM ${bom.data.code} rev ${bom.data.revision}` : ''}</div></div>
+              {!order && <Button variant="ghost" size="sm" aria-label="Change product" onClick={clear}><X className="size-4" /></Button>}
             </div>
-          ) : <DsaItemPicker onPick={pick} />}
+          ) : <DsaItemPicker key={from} withBom={!withoutBom} placeholder={withoutBom ? 'Search a product…' : 'Search a product with an active BoM…'} onPick={pick} />}
         </div>
         <label className="space-y-1"><span className="text-xs text-muted-foreground">Quantity to take apart {product?.unit ? `(${product.unit})` : ''}</span>
           <Input inputMode="decimal" value={qty} onChange={(e) => setQty(e.target.value)} /></label>
@@ -108,7 +118,7 @@ export function DsaFormModal({ open, onClose, order }: { open: boolean; onClose:
         <label className="space-y-1 sm:col-span-2"><span className="text-xs text-muted-foreground">Notes</span><Textarea rows={2} value={notes} maxLength={2000} onChange={(e) => setNotes(e.target.value)} /></label>
       </div>
 
-      {product && bom.data && (
+      {product && bom.data && (order ? !!order.mrp_bom_id : !withoutBom) && (
         <div className="mt-4 overflow-hidden rounded-md border">
           <div className="border-b bg-slate-50 px-3 py-2 text-xs font-medium text-slate-600">Expected components {n > 0 ? `for ${fmtQty(n, 2)} ${product.unit}` : 'per 1 ' + (product.unit ?? '')}</div>
           <table className="w-full text-[13px]">
@@ -116,14 +126,16 @@ export function DsaFormModal({ open, onClose, order }: { open: boolean; onClose:
               {bom.data.lines.map((l) => (
                 <tr key={l.item_id} className="border-t first:border-t-0">
                   <td className="px-3 py-1.5"><div>{l.description}</div><div className="text-xs text-muted-foreground">{l.code}</div></td>
-                  <td className="px-3 py-1.5 text-right tabular-nums">{fmtQty(l.qty * (n > 0 ? n : 1))} <span className="text-muted-foreground">{l.base_unit}</span></td>
+                  <td className="px-3 py-1.5 text-right tabular-nums">{fmtQty((l.qty * (n > 0 ? n : 1)) / (bom.data!.output_qty || 1))} <span className="text-muted-foreground">{l.base_unit}</span></td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
       )}
-      {product && bom.isSuccess && !bom.data && <p className="mt-3 text-sm text-destructive">This product has no active BoM.</p>}
+      {!order && product && (withoutBom || bom.isSuccess) && <MaterialRows rows={materials} onChange={setMaterials} productId={product.id} title={withoutBom ? 'Components that come out' : 'Additional components (optional)'}
+        hint="The total expected from this order, in each item's Base UOM. More can be added later."
+        picker={(onPick, exclude) => <DsaItemPicker placeholder="Add a component…" exclude={[...exclude, ...(withoutBom ? [] : bom.data?.lines.map((l) => l.item_id) ?? [])]} onPick={onPick} />} />}
       {err && <p className="mt-3 text-sm text-destructive">{err}</p>}
     </Modal>
   )

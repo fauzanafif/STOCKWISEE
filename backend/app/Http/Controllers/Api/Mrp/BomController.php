@@ -22,7 +22,7 @@ class BomController extends Controller
         $q = MrpBom::query()->with('item:id,code,description')->withCount('lines');
         $request->whenFilled('status', fn ($v) => $q->where('status', strtoupper((string) $v)));
         $request->whenFilled('item_id', fn ($v) => $q->where('item_id', (int) $v));
-        if ($s = $request->string('search')->trim()->value()) {
+        foreach (\App\Support\LooseSearch::words($request->string('search')->value()) as $s) {
             $q->where(fn ($w) => $w->where('code', 'like', "%{$s}%")->orWhere('name', 'like', "%{$s}%")
                 ->orWhereHas('item', fn ($i) => $i->where('code', 'like', "%{$s}%")->orWhere('description', 'like', "%{$s}%")));
         }
@@ -50,6 +50,12 @@ class BomController extends Controller
                 'qty' => MrpQty::num($l->qty), 'qty_text' => MrpQty::show($l->qty), 'base_unit' => $l->base_unit, 'note' => $l->note,
                 'item_active' => (bool) $l->item?->is_active,
             ]),
+            // the leftover material back to the warehouse, for output_qty of the product
+            'leftovers' => MrpBom::leftoversReady() ? $bom->leftovers()->with('item:id,code,description,is_active')->get()->map(fn ($l) => [
+                'id' => $l->id, 'item_id' => $l->item_id, 'code' => $l->item?->code, 'description' => $l->item?->description,
+                'qty' => MrpQty::num($l->qty), 'qty_text' => MrpQty::show($l->qty), 'base_unit' => $l->base_unit, 'note' => $l->note,
+            ]) : [],
+            'leftovers_ready' => MrpBom::leftoversReady(),
             'revisions' => $revisions->map(fn ($r) => ['id' => $r->id, 'code' => $r->code, 'revision' => $r->revision, 'status' => $r->status,
                 'activated_at' => $iso($r->activated_at), 'archived_at' => $iso($r->archived_at)]),
             'used_by' => MrpProduction::where('mrp_bom_id', $bom->id)->count(),
@@ -95,6 +101,8 @@ class BomController extends Controller
     {
         return $request->validate([
             'item_id' => [$create ? 'required' : 'prohibited', 'integer'],
+            // how many of the product the components are for
+            'output_qty' => [$create ? 'nullable' : 'sometimes', 'numeric'],
             'name' => ['nullable', 'string', 'max:200'],
             'effective_date' => ['nullable', 'date'],
             'notes' => ['nullable', 'string', 'max:2000'],
@@ -102,6 +110,11 @@ class BomController extends Controller
             'lines.*.item_id' => ['required', 'integer'],
             'lines.*.qty' => ['required'],
             'lines.*.note' => ['nullable', 'string', 'max:255'],
+            // leftover material back to the warehouse (none is fine)
+            'leftovers' => ['sometimes', 'array', 'max:'.BomService::MAX_LINES],
+            'leftovers.*.item_id' => ['required', 'integer'],
+            'leftovers.*.qty' => ['required'],
+            'leftovers.*.note' => ['nullable', 'string', 'max:255'],
         ]);
     }
 
@@ -110,7 +123,7 @@ class BomController extends Controller
         return [
             'id' => $b->id, 'code' => $b->code, 'revision' => $b->revision, 'name' => $b->name, 'status' => $b->status,
             'item_id' => $b->item_id, 'product_code' => $b->item?->code, 'product_name' => $b->item?->description,
-            'base_unit' => $b->base_unit, 'effective_date' => $b->effective_date?->toDateString(),
+            'base_unit' => $b->base_unit, 'output_qty' => MrpQty::num($b->output()), 'effective_date' => $b->effective_date?->toDateString(),
             'lines_count' => $b->lines_count ?? $b->lines()->count(),
         ];
     }

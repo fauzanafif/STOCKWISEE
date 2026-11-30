@@ -151,7 +151,7 @@ class StockwisePurge
                 ->orWhere('data', 'like', '%"category": "ppb"%')->orWhere('data', 'like', '%"category":"ppb"%')
                 ->orWhere('data', 'like', '%"category": "po"%')->orWhere('data', 'like', '%"category":"po"%'))->delete();
             DB::table('document_sequences')->where(fn ($q) => $q->whereIn('doc_type', ['REQ', 'RST'])
-                ->orWhere(fn ($x) => $x->whereIn('doc_type', ['NPBG', 'RI', 'PO'])->whereIn('prefix', ['MANUAL', 'PPB'])))->delete();
+                ->orWhere(fn ($x) => $x->whereIn('doc_type', ['NPBG', 'RI', 'PO'])->whereIn('prefix', ['MANUAL', 'PPB', 'PR', 'IR', 'MO', 'MN'])))->delete();
         });
         foreach ($files as $f) {
             Storage::disk('local')->delete($f);

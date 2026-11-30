@@ -1,19 +1,21 @@
 import { useMemo, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { Ban, CheckCircle2, ClipboardCheck, FileCheck2, Loader2, Pencil, Play, Plus, RotateCcw, ShoppingCart, Trash2, Undo2 } from 'lucide-react'
+import { Ban, CheckCircle2, ClipboardCheck, FileCheck2, Loader2, Pencil, Play, Plus, RotateCcw, Send, ShoppingCart, Trash2, Undo2 } from 'lucide-react'
 import { useAuth } from '@/auth/AuthContext'
 import { apiErrorMessage } from '@/lib/api'
 import { toast } from '@/lib/notify'
 import {
-  ACTIVITY_LABEL, ENTRY_KIND, MOVEMENT_LABEL, fmtDate, fmtDateTime, fmtQty, newClientKey, useMo, useMoStep, useMrpUnits,
-  type EntryKind, type MoDetail, type MoEntry,
+  ACTIVITY_LABEL, ENTRY_KIND, MOVEMENT_LABEL, bomText, fmtDate, fmtDateTime, fmtQty, newClientKey, useMo, useMoStep, useMrpUnits,
+  type EntryKind, type MoComponent, type MoDetail, type MoEntry, type MoLeftover, type MoPurchase,
 } from '@/features/mrp/api'
-import { AvailabilityBadge, MoStatusBadge, Qty, Tabs, Warn } from '@/components/mrp/MrpParts'
+import { AvailabilityBadge, MoStatusBadge, MrpItemPicker, Qty, Tabs, Warn } from '@/components/mrp/MrpParts'
+import { ApprovalPanel, MaterialModal, NoteModal } from '@/components/mrp/OrderParts'
 import { MoFormModal } from '@/pages/mrp/MoListPage'
 import { WarehouseGatePanel } from '@/components/WarehouseGatePanel'
 import { BackLink } from '@/components/BackLink'
 import { DetailFallback } from '@/components/DetailFallback'
 import { Activity, DocPage, DocSection, FieldGrid, MetaList } from '@/components/doc/DocLayout'
+import { Chatter } from '@/components/documents/Chatter'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -22,8 +24,9 @@ import { Select } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
 import { confirmDialog } from '@/components/ui/confirm'
 import { cn } from '@/lib/utils'
+import { purchaseStage } from '@/lib/purchaseStage'
 
-type Tab = 'overview' | 'components' | 'consumption' | 'output' | 'scrap' | 'movements' | 'activity'
+type Tab = 'overview' | 'components' | 'leftovers' | 'consumption' | 'output' | 'scrap' | 'movements' | 'activity'
 
 /** Record consumption / output / scrap. The unit may be any the item is set up for; the Base UOM equivalent is shown live. */
 function EntryModal({ mo, kind, onClose }: { mo: MoDetail; kind: EntryKind; onClose: () => void }) {
@@ -130,6 +133,13 @@ function EntryTable({ rows, canVoid, onVoid, empty }: { rows: MoEntry[]; canVoid
   )
 }
 
+/** The document a component is being bought with, the furthest one; a link for who may open it. */
+function PurchaseDoc({ b }: { b: MoPurchase }) {
+  const { hasPermission } = useAuth()
+  const [no, to, may] = b.po_id ? [b.po_number, `/purchase-orders/${b.po_id}`, 'po.view'] : b.ppb_id ? [b.no_ppb, `/ppb/${b.ppb_id}`, 'ppb.view'] : [b.draft_number, `/ppb/drafts?find=${encodeURIComponent(b.draft_number)}`, 'ppb.create']
+  return hasPermission(may!) ? <Link to={to!} className="font-medium text-primary hover:underline">{no}</Link> : <span className="font-medium">{no}</span>
+}
+
 export function MoDetailPage() {
   const { id } = useParams()
   const { hasPermission, user } = useAuth()
@@ -137,7 +147,10 @@ export function MoDetailPage() {
   const step = useMoStep(Number(id))
   const [tab, setTab] = useState<Tab>('overview')
   const [entry, setEntry] = useState<EntryKind | null>(null)
-  const [ask, setAsk] = useState<'cancel' | 'reverse' | 'accurate' | null>(null)
+  const [ask, setAsk] = useState<'cancel' | 'reverse' | 'accurate' | 'submit' | null>(null)
+  // a material being added ('new') or changed
+  const [material, setMaterial] = useState<MoComponent | 'new' | null>(null)
+  const [leftover, setLeftover] = useState<MoLeftover | 'new' | null>(null)
   const [editing, setEditing] = useState(false)
   const onError = (e: unknown) => toast.fromError(e, apiErrorMessage(e))
 
@@ -155,6 +168,8 @@ export function MoDetailPage() {
   const can = (p: string) => hasPermission(p)
   const recording = mo.status === 'IN_PROGRESS' && can('mrp.record')
   const shortage = mo.components.filter((c) => c.shortage > 0)
+  // the short components being bought already
+  const buying = (mo.purchases ?? []).filter((b) => b.open && shortage.some((c) => c.item_id === b.item_id))
   const unknown = mo.components.filter((c) => c.status === 'UNKNOWN')
   const extra = mo.entries.some((e) => e.over_plan && !e.voided_at)
   const canVoid = (e: MoEntry) => mo.status === 'IN_PROGRESS' && (e.recorded_by_id === user?.id || can('mrp.validate'))
@@ -164,17 +179,26 @@ export function MoDetailPage() {
   }
   const go = (m: { mutate: (v: undefined, o: { onSuccess: () => void; onError: (e: unknown) => void }) => void }, msg: string) => m.mutate(undefined, { onSuccess: () => toast.success(msg), onError })
 
+  const ownDraft = can('mrp.confirm') || mo.responsible_id === user?.id
+  const editMaterials = mo.status === 'DRAFT' ? can('mrp.create') && ownDraft : ['CONFIRMED', 'IN_PROGRESS'].includes(mo.status) && can('mrp.confirm')
+  const removeMaterial = async (c: MoComponent) => {
+    if (await confirmDialog({ message: `Remove ${c.code} from this MO?`, danger: true })) step.removeComponent.mutate(c.component_id, { onSuccess: () => toast.success('Material removed.'), onError })
+  }
+
   const actions = (
     <>
       {mo.status === 'DRAFT' && can('mrp.create') && (can('mrp.confirm') || mo.responsible_id === user?.id) &&
         <Button size="sm" variant="outline" onClick={() => setEditing(true)}><Pencil className="size-4" /> Edit</Button>}
       {mo.status === 'DRAFT' && can('mrp.confirm') && (
-        <Button size="sm" disabled={step.confirm.isPending} onClick={async () => {
-          const msg = shortage.length ? `${shortage.length} component(s) are short. Confirm anyway? The rest can be bought through a Purchase Request.` : 'Confirm this MO? The plan is locked; then ask the components from the warehouse (Item Request → Delivery Order).'
-          if (await confirmDialog({ message: msg, confirmLabel: 'Confirm' })) go(step.confirm, 'Confirmed: components reserved.')
-        }}><CheckCircle2 className="size-4" /> Confirm</Button>
+        <Button size="sm" disabled={step.confirm.isPending || mo.components.length === 0} title={mo.components.length === 0 ? 'Add a material first' : undefined} onClick={() => setAsk('submit')}>
+          <Send className="size-4" /> Send to approval</Button>
       )}
-      {mo.status === 'CONFIRMED' && can('mrp.record') && <Button size="sm" disabled={step.start.isPending} onClick={() => go(step.start, 'Production started.')}><Play className="size-4" /> Start production</Button>}
+      {mo.status === 'CONFIRMED' && can('mrp.record') && (() => {
+        // nobody works on goods the warehouse has not handed over (Delivery Order): the backend refuses it too
+        const notYet = mo.components.filter((c) => c.required > 0 && c.issued < Math.ceil(Math.round(c.required * 1e6) / 1e4) / 100)
+        return <Button size="sm" disabled={step.start.isPending || notYet.length > 0} title={notYet.length ? `Waiting for the warehouse handover (Delivery Order): ${notYet.map((c) => c.code).join(', ')}` : undefined}
+          onClick={() => go(step.start, 'Production started.')}><Play className="size-4" /> Start production</Button>
+      })()}
       {mo.status === 'IN_PROGRESS' && can('mrp.record') && (
         <Button size="sm" disabled={step.finish.isPending} onClick={async () => {
           if (await confirmDialog({ message: 'Mark production as finished? It then waits for validation; nothing is posted to stock yet.', confirmLabel: 'Mark as finished' })) go(step.finish, 'Waiting for validation.')
@@ -189,7 +213,7 @@ export function MoDetailPage() {
       )}
       {mo.status === 'DONE' && mo.posts_stock && !mo.accurate_recorded && can('mrp.validate') && <Button size="sm" variant="outline" onClick={() => setAsk('accurate')}><FileCheck2 className="size-4" /> Mark as entered in Accurate</Button>}
       {mo.status === 'DONE' && mo.posts_stock && !mo.accurate_recorded && can('mrp.cancel') && <Button size="sm" variant="outline" className="text-destructive hover:text-destructive" onClick={() => setAsk('reverse')}><Undo2 className="size-4" /> Reverse</Button>}
-      {['DRAFT', 'CONFIRMED', 'IN_PROGRESS', 'TO_CLOSE'].includes(mo.status) && can('mrp.cancel') &&
+      {['DRAFT', 'WAITING', 'CONFIRMED', 'IN_PROGRESS', 'TO_CLOSE'].includes(mo.status) && can('mrp.cancel') &&
         <Button size="sm" variant="outline" className="text-destructive hover:text-destructive" onClick={() => setAsk('cancel')}><Ban className="size-4" /> Cancel</Button>}
     </>
   )
@@ -198,6 +222,7 @@ export function MoDetailPage() {
 
   return (
     <DocPage back={{ to: '/mrp/orders', label: 'Manufacturing Orders' }} kind="Manufacturing Order" number={mo.number}
+      chatter={<Chatter type="mrp_order" id={mo.id} />}
       status={<><MoStatusBadge status={mo.status} />{mo.priority === 'URGENT' && <Badge variant="danger">Urgent</Badge>}
         {mo.status === 'DONE' && mo.posts_stock && (mo.accurate_recorded ? <Badge variant="success">Entered in Accurate</Badge> : <Badge variant="warning">Not in Accurate</Badge>)}
         {mo.reversed && <Badge variant="neutral">Reversed</Badge>}</>}
@@ -205,7 +230,7 @@ export function MoDetailPage() {
       aside={<>
         <DocSection title="Information">
           <MetaList items={[
-            { label: 'BoM', value: <Link to={`/mrp/boms/${mo.mrp_bom_id}`} className="text-primary hover:underline">{mo.bom_code} rev {mo.bom_revision}</Link> },
+            { label: 'BoM', value: mo.mrp_bom_id ? <Link to={`/mrp/boms/${mo.mrp_bom_id}`} className="text-primary hover:underline">{bomText(mo)}</Link> : 'Without BoM' },
             { label: 'Planned', value: `${fmtQty(mo.planned_qty, 2)} ${mo.base_unit}` },
             { label: 'Planned dates', value: `${fmtDate(mo.planned_start)} – ${fmtDate(mo.planned_finish)}` },
             { label: 'Responsible', value: mo.responsible_name },
@@ -220,13 +245,20 @@ export function MoDetailPage() {
         </DocSection>
       </>}>
 
+      <ApprovalPanel approval={mo.approval} pending={step.decide.isPending}
+        onDecide={(action, note, done) => step.decide.mutate({ action, note }, { onSuccess: () => { toast.success(action === 'APPROVE' ? 'Approved.' : 'Returned to draft.'); done() }, onError })} />
       {mo.bom_changed && ['DRAFT', 'CONFIRMED', 'IN_PROGRESS', 'TO_CLOSE'].includes(mo.status) && <Warn>BoM {mo.bom_code} rev {mo.bom_revision} is no longer active. This MO keeps its own copy of the components.</Warn>}
       {shortage.length > 0 && (
         <Warn tone="bad">
           {shortage.length} component(s) are short: {shortage.map((c) => `${c.code} ${fmtQty(c.shortage)} ${c.base_unit}`).join(', ')}.
-          {can('ppb.create') && ['DRAFT', 'CONFIRMED', 'IN_PROGRESS'].includes(mo.status) && (
+          {buying.length > 0 && (
+            <ul className="mt-1.5 space-y-0.5 font-normal">
+              {buying.map((b, i) => <li key={i}>{b.code} {fmtQty(b.qty)} {b.unit}: <PurchaseDoc b={b} /> · <span className={cn('font-medium', purchaseStage(b.stage).tone)}>{b.stage === 'Draft PPB' ? 'Draft, not submitted yet' : purchaseStage(b.stage).label}</span>{!b.mine && <span className="text-muted-foreground"> (asked elsewhere)</span>}</li>)}
+            </ul>
+          )}
+          {can('ppb.create') && ['DRAFT', 'CONFIRMED', 'IN_PROGRESS'].includes(mo.status) && shortage.some((c) => !buying.some((b) => b.item_id === c.item_id)) && (
             <Button size="sm" variant="outline" className="ml-2 mt-1" disabled={step.shortage.isPending}
-              onClick={() => step.shortage.mutate(undefined, { onSuccess: (d) => toast.success(`Draft Purchase Request ${d.number} created (${d.lines} items).`), onError })}>
+              onClick={() => step.shortage.mutate(undefined, { onSuccess: (d) => toast.success(`Draft Purchase Request ${d.number} created (${d.lines} items): see it here and in Draft Purchase Request.`), onError })}>
               <ShoppingCart className="size-4" /> Request shortage via Purchase Request
             </Button>
           )}
@@ -250,6 +282,7 @@ export function MoDetailPage() {
       <Tabs<Tab> value={tab} onChange={setTab} tabs={[
         { key: 'overview', label: 'Overview' },
         { key: 'components', label: 'Components & availability', count: mo.components.length },
+        ...(mo.leftovers_ready ? [{ key: 'leftovers' as Tab, label: 'Leftover material', count: mo.leftovers?.length ?? 0 }] : []),
         { key: 'consumption', label: 'Consumption', count: entries.consume.filter((e) => !e.voided_at).length },
         { key: 'output', label: 'Finished output', count: entries.output.filter((e) => !e.voided_at).length },
         { key: 'scrap', label: 'Scrap', count: entries.scrap.filter((e) => !e.voided_at).length },
@@ -276,27 +309,30 @@ export function MoDetailPage() {
       )}
 
       {tab === 'components' && (
-        <DocSection title="Components & availability" flush>
+        <DocSection title="Components & availability" flush actions={editMaterials && <Button size="sm" onClick={() => setMaterial('new')}><Plus className="size-4" /> Add material</Button>}>
           <div className="overflow-x-auto">
             <table className="w-full text-[13px]">
               <thead className="bg-slate-100 text-left text-xs text-slate-600"><tr>
                 <th className="px-3 py-2">Component</th><th className="px-3 py-2 text-right">Per unit</th><th className="px-3 py-2 text-right">Required</th>
                 <th className="px-3 py-2 text-right">On hand</th><th className="px-3 py-2 text-right">Asked (Item Request)</th><th className="px-3 py-2 text-right">Handed over (DO)</th>
-                <th className="px-3 py-2 text-right">Shortage</th><th className="px-3 py-2 text-right">Consumed</th><th className="px-3 py-2 text-right">Scrap</th><th className="px-3 py-2">Availability</th>
+                <th className="px-3 py-2 text-right">Shortage</th><th className="px-3 py-2 text-right">Consumed</th><th className="px-3 py-2 text-right">Scrap</th><th className="px-3 py-2">Availability</th>{editMaterials && <th className="w-20" />}
               </tr></thead>
               <tbody>
                 {mo.components.map((c) => (
                   <tr key={c.component_id} className="border-t">
-                    <td className="px-3 py-2"><div className="font-medium">{c.description}</div><div className="text-xs text-muted-foreground">{c.code} · {c.base_unit}{c.is_extra ? ' · outside BoM' : ''}</div></td>
-                    <td className="px-3 py-2 text-right tabular-nums">{fmtQty(c.qty_per_unit)}</td>
+                    <td className="px-3 py-2"><div className="font-medium">{c.description}</div><div className="text-xs text-muted-foreground">{c.code} · {c.base_unit}{c.is_extra ? ' · outside the plan' : c.is_manual && mo.mrp_bom_id ? ' · added' : ''}</div></td>
+                    <td className="px-3 py-2 text-right tabular-nums">{c.is_manual ? '–' : fmtQty(c.qty_per_unit)}</td>
                     <td className="px-3 py-2 text-right font-medium tabular-nums">{fmtQty(c.required)}</td>
                     <td className="px-3 py-2 text-right tabular-nums" title={c.accurate_qty !== null ? `Accurate qty ${fmtQty(c.accurate_qty)}${c.accurate_synced_at ? ` · sync ${fmtDateTime(c.accurate_synced_at)}` : ''}` : undefined}>{c.stock_known ? fmtQty(c.on_hand) : '?'}</td>
                     <td className="px-3 py-2 text-right tabular-nums text-muted-foreground">{fmtQty(c.requested)}</td>
                     <td className={cn('px-3 py-2 text-right tabular-nums', c.issued >= c.required ? 'text-emerald-700' : '')}>{fmtQty(c.issued)}</td>
-                    <td className={cn('px-3 py-2 text-right tabular-nums', c.shortage > 0 && 'font-semibold text-red-700')}>{fmtQty(c.shortage)}</td>
+                    <td className={cn('px-3 py-2 text-right tabular-nums', c.shortage > 0 && 'font-semibold text-red-700')}>{fmtQty(c.shortage)}{buying.filter((b) => b.item_id === c.item_id).map((b, i) => <div key={i} className="whitespace-nowrap text-[11px] font-normal"><PurchaseDoc b={b} /></div>)}</td>
                     <td className="px-3 py-2 text-right tabular-nums">{fmtQty(c.consumed)}</td>
                     <td className="px-3 py-2 text-right tabular-nums">{fmtQty(c.scrapped)}</td>
                     <td className="px-3 py-2"><AvailabilityBadge status={c.status} /></td>
+                    {editMaterials && <td className="whitespace-nowrap px-1 text-right">{c.is_manual && <>
+                      <Button variant="ghost" size="sm" aria-label={`Change ${c.code}`} onClick={() => setMaterial(c)}><Pencil className="size-4" /></Button>
+                      <Button variant="ghost" size="sm" aria-label={`Remove ${c.code}`} disabled={step.removeComponent.isPending} onClick={() => void removeMaterial(c)}><Trash2 className="size-4" /></Button></>}</td>}
                   </tr>
                 ))}
               </tbody>
@@ -305,6 +341,43 @@ export function MoDetailPage() {
           <p className="border-t px-4 py-2 text-xs text-muted-foreground">All quantities in each component's Base UOM. On hand follows the STOCKWISE stock, which is aligned to Accurate at every sync.</p>
         </DocSection>
       )}
+
+      {tab === 'leftovers' && (() => {
+        // the BoM is the recipe; the MO keeps it as it really is until it is done
+        const canLeft = !['DONE', 'CANCELLED'].includes(mo.status) && (can('mrp.record') || can('mrp.create') || can('mrp.confirm'))
+        const rows = mo.leftovers ?? []
+        return (
+          <DocSection title="Leftover material" flush actions={canLeft && <Button size="sm" onClick={() => setLeftover('new')}><Plus className="size-4" /> Add leftover</Button>}>
+            <p className="border-b px-4 py-2 text-xs text-muted-foreground">Goes back to the warehouse with a Receipt (link it under Warehouse). Starts from the BoM × the planned quantity; change, add or remove it as it really is. Validation needs each one received.</p>
+            {rows.length === 0 ? <p className="px-4 py-6 text-center text-muted-foreground">No leftover material{mo.mrp_bom_id ? ' in the BoM' : ''}.</p> : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-[13px]">
+                  <thead className="bg-slate-100 text-left text-xs text-slate-600"><tr>
+                    <th className="px-3 py-2">Leftover</th><th className="px-3 py-2 text-right">BoM plan</th><th className="px-3 py-2 text-right">Back to the warehouse</th>
+                    <th className="px-3 py-2 text-right">Received (Receipt)</th><th className="px-3 py-2">Note</th>{canLeft && <th className="w-20" />}
+                  </tr></thead>
+                  <tbody>
+                    {rows.map((l) => (
+                      <tr key={l.id} className="border-t">
+                        <td className="px-3 py-2"><div className="font-medium">{l.description}</div><div className="text-xs text-muted-foreground">{l.code} · {l.base_unit}{l.from_bom ? '' : ' · added on the MO'}</div></td>
+                        <td className="px-3 py-2 text-right tabular-nums text-muted-foreground">{l.from_bom ? fmtQty(l.planned) : '–'}</td>
+                        <td className="px-3 py-2 text-right font-medium tabular-nums">{fmtQty(l.qty)}{l.changed && <div className="text-[11px] font-normal text-amber-700 dark:text-amber-400">{l.qty > l.planned ? '+' : '−'}{fmtQty(Math.abs(l.qty - l.planned))} vs BoM</div>}</td>
+                        <td className={cn('px-3 py-2 text-right tabular-nums', l.received >= l.qty ? 'text-emerald-700' : '')}>{fmtQty(l.received)}</td>
+                        <td className="px-3 py-2 text-xs text-muted-foreground">{l.note ?? ''}</td>
+                        {canLeft && <td className="whitespace-nowrap px-1 text-right">
+                          <Button variant="ghost" size="sm" aria-label={`Change leftover ${l.code}`} onClick={() => setLeftover(l)}><Pencil className="size-4" /></Button>
+                          <Button variant="ghost" size="sm" aria-label={`Remove leftover ${l.code}`} disabled={step.removeLeftover.isPending}
+                            onClick={async () => { if (await confirmDialog({ message: `Remove the leftover ${l.code} from ${mo.number}? Nothing of it comes back then.`, danger: true })) step.removeLeftover.mutate(l.id, { onSuccess: () => toast.success('Leftover removed.'), onError: (e) => toast.fromError(e, apiErrorMessage(e)) }) }}><Trash2 className="size-4" /></Button>
+                        </td>}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </DocSection>
+        )
+      })()}
 
       {tab === 'consumption' && (
         <DocSection title="Consumption" flush actions={recording && <Button size="sm" onClick={() => setEntry('CONSUME')}><Plus className="size-4" /> Record consumption</Button>}>
@@ -359,6 +432,19 @@ export function MoDetailPage() {
       )}
 
       {entry && <EntryModal mo={mo} kind={entry} onClose={() => setEntry(null)} />}
+      {leftover && <MaterialModal title={leftover === 'new' ? `Add leftover · ${mo.number}` : `Change leftover ${leftover.code}`} pending={step.setLeftover.isPending}
+        item={leftover === 'new' ? undefined : { id: leftover.item_id, code: leftover.code, description: leftover.description, unit: leftover.base_unit }} qty={leftover === 'new' ? undefined : leftover.qty}
+        exclude={[mo.item_id, ...(mo.leftovers ?? []).map((l) => l.item_id)]} onClose={() => setLeftover(null)}
+        picker={(onPick, exclude) => <MrpItemPicker exclude={exclude} onPick={onPick} placeholder="Search the leftover item…" />}
+        onSubmit={(d, fail) => step.setLeftover.mutate(d, { onSuccess: () => { toast.success('Leftover saved.'); setLeftover(null) }, onError: (e) => fail(apiErrorMessage(e)) })} />}
+      {material && <MaterialModal title={material === 'new' ? `Add material · ${mo.number}` : `Change ${material.code}`} pending={step.addComponent.isPending}
+        item={material === 'new' ? undefined : { id: material.item_id, code: material.code, description: material.description, unit: material.base_unit }} qty={material === 'new' ? undefined : material.required}
+        exclude={[mo.item_id, ...mo.components.filter((c) => !c.is_extra).map((c) => c.item_id)]} onClose={() => setMaterial(null)}
+        picker={(onPick, exclude) => <MrpItemPicker exclude={exclude} onPick={onPick} />}
+        onSubmit={(d, fail) => step.addComponent.mutate(d, { onSuccess: () => { toast.success('Material saved.'); setMaterial(null) }, onError: (e) => fail(apiErrorMessage(e)) })} />}
+      {ask === 'submit' && <NoteModal title={`Send ${mo.number} to approval?`} label="Note (optional)" confirmLabel="Send" pending={step.confirm.isPending} onClose={() => setAsk(null)}
+        description={`The Manager, then the Direktur approve it; production can start after that. The plan is locked meanwhile.${shortage.length ? ` ${shortage.length} component(s) are short: the rest can be bought through a Purchase Request.` : ''}`}
+        onSubmit={(note) => step.confirm.mutate(note, { onSuccess: () => { toast.success('Sent to approval.'); setAsk(null) }, onError })} />}
       {editing && <MoFormModal open mo={mo} onClose={() => setEditing(false)} />}
       {ask === 'cancel' && <TextStep title={`Cancel ${mo.number}`} label={mo.status === 'DRAFT' ? 'Reason (optional)' : 'Reason'} confirmLabel="Cancel MO" danger required={mo.status !== 'DRAFT'}
         pending={step.cancel.isPending} onClose={() => setAsk(null)}

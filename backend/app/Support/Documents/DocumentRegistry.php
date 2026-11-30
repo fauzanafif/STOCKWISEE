@@ -27,8 +27,16 @@ final class DocumentRegistry
         'receipt' => ['label' => 'Receipt', 'plural' => 'Receipts', 'view' => ['ri.view']],
         'purchase_return' => ['label' => 'Return', 'plural' => 'Returns', 'view' => ['purchase_return.view']],
         // a PI document: its Chatter keeps the vendor's quotation (files) and the talk about it
-        'price_list_draft' => ['label' => 'Draft Purchase Information', 'plural' => 'Draft Purchase Information', 'view' => ['rfq.view']],
+        'price_list_draft' => ['label' => 'Draft Purchase Information', 'plural' => 'Draft Purchase Information', 'view' => ['rfq.view', 'po.approve_director']],
+        'stock_adjustment' => ['label' => 'Stock Adjustment', 'plural' => 'Stock Adjustments', 'view' => ['adjustment.view', 'adjustment.create', 'adjustment.approve', 'adjustment.post']],
+        'stock_opname' => ['label' => 'Stock Opname', 'plural' => 'Stock Opnames', 'view' => ['opname.view']],
+        'mrp_order' => ['label' => 'Manufacturing Order', 'plural' => 'Manufacturing Orders', 'view' => ['mrp.view']],
+        'disassembly_order' => ['label' => 'Disassembly Order', 'plural' => 'Disassembly Orders', 'view' => ['disassembly.view']],
+        'sales_order' => ['label' => 'Sales Order', 'plural' => 'Sales Orders', 'view' => ['so.view']],
     ];
+
+    /** documents that are simply a row of a table with a number */
+    private const TABLES = ['stock_opname' => 'stock_opnames', 'mrp_order' => 'mrp_productions', 'disassembly_order' => 'disassembly_orders', 'sales_order' => 'sales_orders'];
 
     public static function label(string $type, bool $plural = false): string
     {
@@ -48,6 +56,9 @@ final class DocumentRegistry
             'purchase_order' => ($r = DB::table('purchase_orders')->where('id', $id)->first(['id', 'number'])) ? new DocRef($type, (string) $r->id, (int) $r->id, (string) ($r->number ?? "PO #{$r->id}")) : null,
             'purchase_return' => ($r = DB::table('purchase_returns')->where('id', $id)->first(['id', 'number'])) ? new DocRef($type, (string) $r->id, (int) $r->id, (string) $r->number) : null,
             'price_list_draft' => ($r = DB::table('price_list_drafts')->where('id', $id)->first(['id', 'number'])) ? new DocRef($type, (string) $r->id, (int) $r->id, (string) $r->number) : null,
+            'stock_adjustment' => \App\Models\StockAdjustmentDoc::ready() && ($r = DB::table('stock_adjustment_docs')->where('id', $id)->first(['id', 'number'])) ? new DocRef($type, (string) $r->id, (int) $r->id, (string) $r->number) : null,
+            'sales_order' => \App\Models\SalesOrder::ready() && ($r = DB::table('sales_orders')->where('id', $id)->first(['id', 'number'])) ? new DocRef($type, (string) $r->id, (int) $r->id, (string) $r->number) : null,
+            'stock_opname', 'mrp_order', 'disassembly_order' => ($r = DB::table(self::TABLES[$type])->where('id', $id)->first(['id', 'number'])) ? new DocRef($type, (string) $r->id, (int) $r->id, (string) $r->number) : null,
             default => null,
         };
         abort_if($ref === null, 404, 'Dokumen tidak ditemukan.');
@@ -126,6 +137,10 @@ final class DocumentRegistry
                 ->get(['p.id', 'p.number', 'p.status', 'p.date', 'v.name as party']),
             'purchase_return' => DB::table('purchase_returns')->whereIn('id', $keys)->get(['id', 'number', 'status', 'tgl_retur as date', 'vendor as party']),
             'price_list_draft' => DB::table('price_list_drafts')->whereIn('id', $keys)->get(['id', 'number', 'status', 'created_at as date', 'note as party']),
+            'stock_adjustment' => DB::table('stock_adjustment_docs as d')->join('warehouses as w', 'w.id', '=', 'd.warehouse_id')->whereIn('d.id', $keys)
+                ->get(['d.id', 'd.number', 'd.status', 'd.adjustment_date as date', 'w.code as party']),
+            'sales_order' => DB::table('sales_orders')->whereIn('id', $keys)->get(['id', 'number', 'status', 'order_date as date', 'customer_name as party']),
+            'stock_opname', 'mrp_order', 'disassembly_order' => DB::table(self::TABLES[$type])->whereIn('id', $keys)->selectRaw('id, number, status, created_at as date, NULL as party')->get(),
             default => collect(),
         };
 

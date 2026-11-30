@@ -2,6 +2,7 @@
 
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
 /**
@@ -32,17 +33,13 @@ return new class extends Migration
 {
     public function up(): void
     {
+        $this->dropForeignOn('used_returns', 'npbg_id');
         Schema::table('used_returns', function (Blueprint $table) {
-            $table->dropForeign(['npbg_id']);
             $table->foreign('npbg_id')->references('id')->on('npbg')->nullOnDelete();
         });
 
-        Schema::table('purchase_proposal_items', function (Blueprint $table) {
-            $table->dropForeign(['material_request_item_id']);
-        });
-        Schema::table('purchase_proposals', function (Blueprint $table) {
-            $table->dropForeign(['source_request_id']);
-        });
+        $this->dropForeignOn('purchase_proposal_items', 'material_request_item_id');
+        $this->dropForeignOn('purchase_proposals', 'source_request_id');
 
         Schema::dropIfExists('goods_issue_items');
         Schema::dropIfExists('stock_reservations');
@@ -186,5 +183,27 @@ return new class extends Migration
         Schema::table('purchase_proposal_items', function (Blueprint $table) {
             $table->foreign('material_request_item_id')->references('id')->on('material_request_items')->nullOnDelete();
         });
+    }
+
+    /**
+     * Drop the foreign key on a column by its real name. These tables were renamed earlier
+     * (purchase_request* → purchase_proposal*), and a rename keeps the constraint's old name, so the
+     * name Laravel would guess is wrong on a fresh MySQL or PostgreSQL database.
+     */
+    private function dropForeignOn(string $table, string $column): void
+    {
+        $driver = DB::getDriverName();
+        if (! in_array($driver, ['mysql', 'mariadb', 'pgsql'], true)) {
+            Schema::table($table, fn (Blueprint $t) => $t->dropForeign([$column]));
+
+            return;
+        }
+        $schema = $driver === 'pgsql' ? 'current_schema()' : 'DATABASE()';
+        $names = DB::select("SELECT tc.constraint_name AS name FROM information_schema.table_constraints tc
+            JOIN information_schema.key_column_usage k ON k.constraint_name = tc.constraint_name AND k.table_schema = tc.table_schema AND k.table_name = tc.table_name
+            WHERE tc.constraint_type = 'FOREIGN KEY' AND tc.table_schema = {$schema} AND tc.table_name = ? AND k.column_name = ?", [$table, $column]);
+        foreach ($names as $n) {
+            Schema::table($table, fn (Blueprint $t) => $t->dropForeign($n->name));
+        }
     }
 };

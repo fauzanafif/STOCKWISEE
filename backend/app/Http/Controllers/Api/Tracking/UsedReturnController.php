@@ -34,7 +34,7 @@ class UsedReturnController extends Controller
             )
             ->with(['item:id,code,description', 'unit:id,code']);
 
-        if ($s = $request->string('search')->trim()->value()) {
+        foreach (\App\Support\LooseSearch::words($request->string('search')->value()) as $s) {
             $query->where(function ($q) use ($s) {
                 $q->where('used_returns.number', 'like', "%{$s}%")
                     ->orWhereHas('item', fn ($q2) => $q2->where('code', 'like', "%{$s}%")->orWhereLoose('description', $s))

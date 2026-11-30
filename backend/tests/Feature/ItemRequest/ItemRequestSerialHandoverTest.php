@@ -35,6 +35,9 @@ class ItemRequestSerialHandoverTest extends TestCase
         $item = Item::factory()->create(['code' => 'REG.01', 'description' => 'REGULATOR O2', 'is_active' => true, 'manage_sn' => true]);
         $wh = Warehouse::factory()->create();
         app(StockLedgerService::class)->record(['type' => 'STOCK_IN', 'item_id' => $item->id, 'warehouse_id' => $wh->id, 'qty' => 5]);
+        if (DB::getDriverName() === 'mysql') {
+            $this->markTestSkipped('makes the Accurate serial tables inside the test transaction: MySQL commits on DDL (runs on PostgreSQL)');
+        }
         Schema::create('accurate_serialnumbers', function (Blueprint $t) {
             $t->integer('SNID'); $t->string('SERIALNUMBER'); $t->string('ITEMNO'); $t->date('EXPIREDDATE')->nullable(); $t->integer('SNTYPE')->nullable();
         });
@@ -47,7 +50,7 @@ class ItemRequestSerialHandoverTest extends TestCase
         }
 
         $this->actingAsRole('karyawan', ['name' => 'SITI']);
-        $req = $this->postJson('/api/item-requests', ['divisi' => 'HRD', 'lines' => [['deskripsi_barang' => 'regulator', 'qty' => 2, 'satuan' => 'PCS']]])->assertCreated()->json('data');
+        $req = $this->postJson('/api/item-requests', ['needed_date' => '2026-12-31', 'divisi' => 'HRD', 'lines' => [['deskripsi_barang' => 'regulator', 'qty' => 2, 'satuan' => 'PCS']]])->assertCreated()->json('data');
         $this->actingAsRole('admin_gudang');
         $process = "/api/item-requests/{$req['id']}/process";
         $lineId = $req['lines'][0]['id'];

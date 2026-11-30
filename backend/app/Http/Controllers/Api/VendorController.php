@@ -14,7 +14,7 @@ class VendorController extends Controller
     {
         // one master for vendors and suppliers (Master Vendor & Supplier)
         $query = Vendor::query()->orderBy('name');
-        foreach (preg_split('/\s+/', $request->string('search')->trim()->value(), -1, PREG_SPLIT_NO_EMPTY) as $w) {
+        foreach (\App\Support\LooseSearch::words($request->string('search')->value()) as $w) {
             $query->where(fn ($q) => $q->where('name', 'like', "%{$w}%")->orWhere('code', 'like', "%{$w}%")
                 ->orWhere('phone', 'like', "%{$w}%")->orWhere('email', 'like', "%{$w}%")->orWhere('address', 'like', "%{$w}%"));
         }

@@ -1,10 +1,6 @@
 <?php
 
-use App\Http\Controllers\Api\AccurateSessionController;
 use App\Http\Controllers\Api\ActivityLogController;
-use App\Http\Controllers\Api\Agent\AccurateIngestController;
-use App\Http\Controllers\Api\AgentLogController;
-use App\Http\Controllers\Api\AgentRunController;
 use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\AutoRefreshController;
 use App\Http\Controllers\Api\AvatarController;
@@ -15,10 +11,12 @@ use App\Http\Controllers\Api\Disassembly\DisassemblyController;
 use App\Http\Controllers\Api\DocumentController;
 use App\Http\Controllers\Api\EmployeeController;
 use App\Http\Controllers\Api\ExportController;
+use App\Http\Controllers\Api\FeatureStatsController;
 use App\Http\Controllers\Api\HealthController;
 use App\Http\Controllers\Api\ImportantRequestController;
 use App\Http\Controllers\Api\InventoryController;
 use App\Http\Controllers\Api\InventoryDashboardController;
+use App\Http\Controllers\Api\ItemAliasController;
 use App\Http\Controllers\Api\ItemCategoryController;
 use App\Http\Controllers\Api\ItemController;
 use App\Http\Controllers\Api\ItemRequestController;
@@ -42,6 +40,7 @@ use App\Http\Controllers\Api\PreferenceController;
 use App\Http\Controllers\Api\PriceListController;
 use App\Http\Controllers\Api\PriceListDraftController;
 use App\Http\Controllers\Api\PublicItemRequestController;
+use App\Http\Controllers\Api\PublicQuotationController;
 use App\Http\Controllers\Api\PublicStockCardController;
 use App\Http\Controllers\Api\PurchaseOrderController;
 use App\Http\Controllers\Api\PurchaseReturnController;
@@ -51,7 +50,11 @@ use App\Http\Controllers\Api\ReminderController;
 use App\Http\Controllers\Api\RiController;
 use App\Http\Controllers\Api\RoleController;
 use App\Http\Controllers\Api\SafetyStockController;
+use App\Http\Controllers\Api\SalesInformationController;
+use App\Http\Controllers\Api\SalesOrderController;
+use App\Http\Controllers\Api\SalesQuotationController;
 use App\Http\Controllers\Api\SignatureController;
+use App\Http\Controllers\Api\StockAdjustmentController;
 use App\Http\Controllers\Api\StockCardController;
 use App\Http\Controllers\Api\StockCardDashboardController;
 use App\Http\Controllers\Api\StockCardProjectController;
@@ -64,6 +67,7 @@ use App\Http\Controllers\Api\UomController;
 use App\Http\Controllers\Api\UpdateAlertController;
 use App\Http\Controllers\Api\UserController;
 use App\Http\Controllers\Api\VendorController;
+use App\Http\Controllers\Api\WarehouseMasterController;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
 
@@ -114,6 +118,18 @@ Route::post('public/item-request/{token}', [PublicItemRequestController::class, 
 // the form opens for a STOCKWISE account: username + password, the requester's data comes back for the form
 Route::post('public/item-request/{token}/login', [PublicItemRequestController::class, 'login'])
     ->middleware('throttle:10,1,public-request-login')->name('api.public.item-request.login');
+// a Sales Order link: the customers, suggestions of the master while typing, and sending the Sales Order
+Route::post('public/item-request/{token}/customers', [PublicItemRequestController::class, 'customers'])
+    ->middleware('throttle:30,1')->name('api.public.item-request.customers');
+Route::post('public/item-request/{token}/items', [PublicItemRequestController::class, 'items'])
+    ->middleware('throttle:120,1')->name('api.public.item-request.items');
+// The customer's Quotation Link (no account): view the latest approved quotation and answer it. Never makes a Sales Order.
+Route::get('public/quotations/{token}', [PublicQuotationController::class, 'show'])
+    ->middleware('throttle:60,1,public-quotation')->name('api.public.quotations.show');
+Route::post('public/quotations/{token}/respond', [PublicQuotationController::class, 'respond'])
+    ->middleware('throttle:6,1,public-quotation-respond')->name('api.public.quotations.respond');
+Route::post('public/item-request/{token}/sales-order', [PublicItemRequestController::class, 'salesOrder'])
+    ->middleware('throttle:6,1,public-sales-order')->name('api.public.item-request.sales-order');
 // Cek Permintaan: the requester follows their requests by track token (kept on their device)
 // or finds one by number + name. Only the status and the items are shown.
 Route::get('public/request-status', [PublicItemRequestController::class, 'status'])
@@ -147,22 +163,6 @@ Route::prefix('public/kartu-stock/{token}')->middleware('throttle:240,1')->contr
     Route::post('/files', 'upload')->name('api.public.stock-card.files.store');
     Route::get('/files/{photo}', 'file')->whereNumber('photo')->name('api.public.stock-card.files.show');
     Route::delete('/files/{photo}', 'deleteFile')->whereNumber('photo')->name('api.public.stock-card.files.destroy');
-});
-
-/*
-|--------------------------------------------------------------------------
-| Sync Agent ingest (docs/sync-architecture.md) — office Agent only, never a
-| human user. Gated by the Sanctum `agent:sync` ability (see
-| App\Console\Commands\Accurate\AgentTokenCommand), deliberately separate
-| from the RBAC `permission:` middleware used by every route below.
-|--------------------------------------------------------------------------
-*/
-Route::middleware(['auth:sanctum', 'abilities:agent:sync', 'agent.token'])->prefix('agent/sync')->group(function (): void {
-    Route::post('/sessions', [AccurateIngestController::class, 'startSession'])->name('api.agent.sync.start');
-    Route::post('/sessions/{syncBatch}/tables/{table}', [AccurateIngestController::class, 'pushTable'])->name('api.agent.sync.push-table');
-    Route::post('/sessions/{syncBatch}/complete', [AccurateIngestController::class, 'complete'])->name('api.agent.sync.complete');
-    Route::get('/sessions/{syncBatch}', [AccurateIngestController::class, 'show'])->name('api.agent.sync.show');
-    Route::post('/sessions/{syncBatch}/fail', [AccurateIngestController::class, 'fail'])->name('api.agent.sync.fail');
 });
 
 Route::middleware('auth:sanctum')->group(function (): void {
@@ -209,21 +209,6 @@ Route::middleware('auth:sanctum')->group(function (): void {
     Route::post('/users/{user}/password', [UserController::class, 'resetPassword'])
         ->middleware(['permission:user.update', 'throttle:20,1'])->name('api.users.password');
     Route::delete('/users/{user}', [UserController::class, 'destroy'])->middleware('permission:user.delete')->name('api.users.destroy');
-
-    // Accurate Online: PCs connected to Accurate + manual disconnect. Standalone —
-    // not tied to the Sync Agent or the sync (see AccurateSessionMonitor).
-    Route::get('/accurate/sessions', [AccurateSessionController::class, 'index'])
-        ->middleware('permission:accurate.session.view')->name('api.accurate.sessions');
-    Route::post('/accurate/sessions/terminate', [AccurateSessionController::class, 'terminate'])
-        ->middleware(['permission:accurate.session.terminate', 'throttle:30,1'])->name('api.accurate.sessions.terminate');
-    Route::put('/accurate/ip-labels', [AccurateSessionController::class, 'saveLabel'])
-        ->middleware(['permission:accurate.session.terminate', 'throttle:60,1'])->name('api.accurate.ip-labels.save');
-
-    // Manual Sync Agent run (copy Accurate .GDB -> staging [-> sync]) — Log Agen page.
-    Route::get('/agent-runs/status', [AgentRunController::class, 'status'])
-        ->middleware('permission:sync.accurate.view')->name('api.agent-runs.status');
-    Route::post('/agent-runs', [AgentRunController::class, 'store'])
-        ->middleware(['permission:sync.accurate.trigger', 'throttle:10,1'])->name('api.agent-runs.store');
 
     Route::middleware('permission:notification.view_own')->group(function () {
         Route::get('/notifications', [NotificationController::class, 'index'])->name('api.notifications.index');
@@ -273,6 +258,9 @@ Route::middleware('auth:sanctum')->group(function (): void {
     });
     Route::get('/units', [MasterDataController::class, 'units'])
         ->middleware('permission:master.unit.view|item_request.create|item.view')->name('api.units');
+    // the other names of an item (technical, vendor, warehouse)
+    Route::get('/items/{item}/aliases', [ItemAliasController::class, 'index'])->whereNumber('item')->middleware('permission:item.view|item.alias.view')->name('api.items.aliases.index');
+    Route::put('/items/{item}/aliases', [ItemAliasController::class, 'sync'])->whereNumber('item')->middleware(['permission:item.update|item.alias.match', 'throttle:60,1'])->name('api.items.aliases.sync');
     Route::get('/warehouses', [MasterDataController::class, 'warehouses'])
         ->middleware('permission:master.warehouse.view')->name('api.warehouses');
     Route::get('/sites', [MasterDataController::class, 'sites'])
@@ -318,10 +306,9 @@ Route::middleware('auth:sanctum')->group(function (): void {
         Route::get('/sync/status', [SyncController::class, 'status'])->name('api.sync.status');
         Route::get('/sync/history', [SyncController::class, 'history'])->name('api.sync.history');
         Route::get('/sync/history/{syncBatch}', [SyncController::class, 'show'])->name('api.sync.history.show');
-        Route::get('/sync/agent-log', [AgentLogController::class, 'index'])->name('api.sync.agent-log');
     });
-    Route::post('/sync/accurate', [SyncController::class, 'store'])
-        ->middleware('permission:sync.accurate.trigger')->name('api.sync.accurate.store');
+    // No sync can be started any more: the Accurate agent (server 192.168.2.41) was removed 2026-11-28.
+    // The history above stays as an archive.
 
     Route::middleware('permission:inventory.view')->group(function () {
         Route::get('/inventory', [InventoryController::class, 'index'])->name('api.inventory.index');
@@ -357,12 +344,12 @@ Route::middleware('auth:sanctum')->group(function (): void {
         ->middleware('permission:item_request.process')->name('api.item-requests.urgency');
     // Approval: Manager → Direktur → Lapangan Gudang → serah terima (ItemRequestApprovalService)
     Route::get('/approvals', [ItemRequestController::class, 'approvals'])
-        ->middleware('permission:item_request.approve_manager|item_request.approve_director|item_request.handover|ppb.approve_manager|ppb.approve_director|po.approve_director|npbg.approve_manager|npbg.approve_director')->name('api.approvals.index');
+        ->middleware('permission:item_request.approve_manager|item_request.approve_director|item_request.handover|ppb.approve_manager|ppb.approve_director|po.approve_director|npbg.approve_manager|npbg.approve_director|adjustment.approve|mrp.approve_manager|mrp.approve_director|disassembly.approve_manager|disassembly.approve_director|so.approve_manager|so.approve_director|sq.approve')->name('api.approvals.index');
     // each menu's Dashboard: basic analytics (permission per module, checked in the controller) and the user's own layout
     Route::get('/module-stats/{module}', [ModuleStatsController::class, 'show'])->name('api.module-stats');
     // Custom dashboards: the layout only; each widget reads an existing API with the viewer's permissions
     // the figures of every feature card of the Dashboard's Overview (each by the user's own permissions)
-    Route::get('/dashboard/feature-stats', \App\Http\Controllers\Api\FeatureStatsController::class)->middleware('throttle:120,1')->name('api.dashboard.feature-stats');
+    Route::get('/dashboard/feature-stats', FeatureStatsController::class)->middleware('throttle:120,1')->name('api.dashboard.feature-stats');
     Route::get('/custom-dashboards', [CustomDashboardController::class, 'index'])->name('api.custom-dashboards.index');
     Route::post('/custom-dashboards', [CustomDashboardController::class, 'store'])->middleware('throttle:30,1')->name('api.custom-dashboards.store');
     Route::get('/custom-dashboards/{id}', [CustomDashboardController::class, 'show'])->whereNumber('id')->name('api.custom-dashboards.show');
@@ -396,10 +383,10 @@ Route::middleware('auth:sanctum')->group(function (): void {
     // what changed since the last look (the app refetches only that area): updates between accounts in seconds
     Route::get('/live', [LiveController::class, 'index'])->name('api.live');
     Route::get('/approvals/count', [ItemRequestController::class, 'approvalCount'])
-        ->middleware('permission:item_request.approve_manager|item_request.approve_director|item_request.handover|ppb.approve_manager|ppb.approve_director|po.approve_director|npbg.approve_manager|npbg.approve_director')->name('api.approvals.count');
+        ->middleware('permission:item_request.approve_manager|item_request.approve_director|item_request.handover|ppb.approve_manager|ppb.approve_director|po.approve_director|npbg.approve_manager|npbg.approve_director|adjustment.approve|mrp.approve_manager|mrp.approve_director|disassembly.approve_manager|disassembly.approve_director|so.approve_manager|so.approve_director|sq.approve')->name('api.approvals.count');
     // STOCKWISE PPB (Manager → Direktur) and PO (Direktur) waiting for this user
     Route::get('/approvals/purchasing', [PurchasingApprovalController::class, 'index'])
-        ->middleware('permission:ppb.approve_manager|ppb.approve_director|po.approve_director|npbg.approve_manager|npbg.approve_director')->name('api.approvals.purchasing');
+        ->middleware('permission:ppb.approve_manager|ppb.approve_director|po.approve_director|npbg.approve_manager|npbg.approve_director|adjustment.approve|mrp.approve_manager|mrp.approve_director|disassembly.approve_manager|disassembly.approve_director|so.approve_manager|so.approve_director|sq.approve')->name('api.approvals.purchasing');
     Route::post('/item-requests/{itemRequest}/approval', [ItemRequestController::class, 'decide'])
         ->middleware(['permission:item_request.approve_manager|item_request.approve_director|item_request.handover', 'throttle:60,1'])->name('api.item-requests.approval');
     Route::post('/item-requests/{itemRequest}/handover', [ItemRequestController::class, 'handover'])
@@ -503,6 +490,31 @@ Route::middleware('auth:sanctum')->group(function (): void {
     | PHASE 6 — Stock Opname
     |--------------------------------------------------------------------------
     */
+    // Stock Adjustment: Draft → Submitted → Approved → Posted (StockAdjustmentService; 503 until its migration ran)
+    Route::prefix('stock-adjustments')->controller(StockAdjustmentController::class)->group(function (): void {
+        Route::middleware('permission:adjustment.view|adjustment.create|adjustment.approve|adjustment.post')->group(function (): void {
+            Route::get('/', 'index')->name('api.stock-adjustments.index');
+            Route::get('/form-options', 'options')->name('api.stock-adjustments.options');
+            Route::get('/{id}', 'show')->whereNumber('id')->name('api.stock-adjustments.show');
+            Route::post('/{id}/cancel', 'cancel')->whereNumber('id')->middleware('throttle:30,1')->name('api.stock-adjustments.cancel');
+            Route::post('/{id}/reopen', 'reopen')->whereNumber('id')->middleware('throttle:30,1')->name('api.stock-adjustments.reopen');
+        });
+        Route::middleware('permission:adjustment.create')->group(function (): void {
+            Route::get('/items', 'items')->name('api.stock-adjustments.items');
+            Route::post('/', 'store')->middleware('throttle:30,1')->name('api.stock-adjustments.store');
+            Route::put('/{id}', 'update')->whereNumber('id')->name('api.stock-adjustments.update');
+            Route::post('/{id}/submit', 'submit')->whereNumber('id')->middleware('throttle:30,1')->name('api.stock-adjustments.submit');
+            Route::post('/{id}/reverse', 'reverse')->whereNumber('id')->middleware('throttle:30,1')->name('api.stock-adjustments.reverse');
+        });
+        Route::middleware(['permission:adjustment.approve', 'throttle:60,1'])->group(function (): void {
+            Route::post('/{id}/approve', 'approve')->whereNumber('id')->name('api.stock-adjustments.approve');
+            Route::post('/{id}/reject', 'reject')->whereNumber('id')->name('api.stock-adjustments.reject');
+        });
+        Route::middleware(['permission:adjustment.post', 'throttle:30,1'])->group(function (): void {
+            Route::post('/{id}/post', 'post')->whereNumber('id')->name('api.stock-adjustments.post');
+            Route::post('/{id}/accurate-recorded', 'markAccurate')->whereNumber('id')->name('api.stock-adjustments.accurate-recorded');
+        });
+    });
     // Stock Opname — controlled workflow (StockOpnameWorkflowController; 503 until its migration ran)
     Route::get('/stock-opnames/dashboard', [StockOpnameWorkflowController::class, 'dashboard'])
         ->middleware('permission:opname.view')->name('api.opnames.flow.dashboard');
@@ -679,8 +691,12 @@ Route::middleware('auth:sanctum')->group(function (): void {
         ->middleware('permission:ri.create')->name('api.ri.po-lines');
     Route::get('/ri/po-orders', [RiController::class, 'poOrders'])
         ->middleware('permission:ri.create')->name('api.ri.po-orders');
+    Route::get('/items/{item}/conversion-history', [RiController::class, 'conversionHistory'])->whereNumber('item')
+        ->middleware('permission:ri.view|ri.create|po.view|rfq.view')->name('api.items.conversion-history');
+    Route::get('/ri/conversion', [RiController::class, 'conversionOf'])->middleware('permission:ri.create')->name('api.ri.conversion');
     Route::post('/ri/from-po', [RiController::class, 'storeFromPo'])
         ->middleware('permission:ri.create')->name('api.ri.store-from-po');
+    Route::get('/ri/mo-leftovers', [RiController::class, 'moLeftovers'])->middleware('permission:ri.create')->name('api.ri.mo-leftovers');
     Route::get('/ri/used-return-lines', [RiController::class, 'usedReturnLines'])
         ->middleware('permission:ri.create')->name('api.ri.used-return-lines');
     Route::post('/ri/serials/template', [RiController::class, 'serialTemplate'])
@@ -736,6 +752,13 @@ Route::middleware('auth:sanctum')->group(function (): void {
         Route::post('/po-draft-lines/back-to-ready', [PoDraftController::class, 'backToReady'])->name('api.po-draft-lines.back-to-ready');
         Route::post('/po-draft-lines/submit-quotation', [PoDraftController::class, 'submitQuotation'])->name('api.po-draft-lines.submit-quotation');
         Route::post('/po-draft-lines/submit', [PoDraftController::class, 'submit'])->name('api.po-draft-lines.submit');
+        // approved Purchase Request items → PO, vendor & price from the Purchase Information (no Price Quotation)
+        Route::get('/po-suppliers', [PoDraftController::class, 'suppliers'])->name('api.po-suppliers.index');
+        Route::get('/po-suppliers/{vendor}/items', [PoDraftController::class, 'supplierItems'])->whereNumber('vendor')->name('api.po-suppliers.items');
+        // an order without a Purchase Request (non-PR): waits in Orders like the items of one
+        Route::post('/po-draft-lines/add', [PoDraftController::class, 'addDirect'])->name('api.po-draft-lines.add');
+        Route::get('/po-draft-lines/people', [PoDraftController::class, 'people'])->name('api.po-draft-lines.people');
+        Route::post('/po-draft-lines/create-po', [PoDraftController::class, 'createPo'])->name('api.po-draft-lines.create-po');
         Route::get('/po-draft-lines/{item}/units', [PoDraftController::class, 'orderUnits'])->whereNumber('item')->name('api.po-draft-lines.units');
         Route::put('/po-draft-lines/{item}/quotes', [PoDraftController::class, 'quote'])->name('api.po-draft-lines.quote');
         Route::delete('/po-draft-lines/{item}/quotes/{quote}', [PoDraftController::class, 'removeQuote'])->name('api.po-draft-lines.quote.destroy');
@@ -744,7 +767,8 @@ Route::middleware('auth:sanctum')->group(function (): void {
     Route::get('/price-list/reference', [PriceListController::class, 'reference'])
         ->middleware('permission:rfq.view|po.create|po.approve_director')->name('api.price-list.reference');
     // Draft Price List: items × vendors priced in one draft, then "Set Harga" into the Master Price List
-    Route::middleware('permission:rfq.view')->group(function () {
+    // the Direktur reads the drafts sent to them, picks a vendor per item, approves or returns
+    Route::middleware('permission:rfq.view|po.approve_director')->group(function () {
         Route::get('/price-list/drafts', [PriceListDraftController::class, 'index'])->name('api.price-list.drafts.index');
         Route::get('/price-list/drafts/{id}', [PriceListDraftController::class, 'show'])->whereNumber('id')->name('api.price-list.drafts.show');
     });
@@ -752,13 +776,21 @@ Route::middleware('auth:sanctum')->group(function (): void {
         Route::get('/price-list/drafts/available-items', [PriceListDraftController::class, 'availableItems'])->name('api.price-list.drafts.available-items');
         Route::post('/price-list/drafts', [PriceListDraftController::class, 'store'])->name('api.price-list.drafts.store');
         Route::post('/price-list/drafts/{id}/items', [PriceListDraftController::class, 'addItems'])->whereNumber('id')->name('api.price-list.drafts.items.store');
+        Route::put('/price-list/drafts/{id}/items/{item}/unit', [PriceListDraftController::class, 'setItemUnit'])->whereNumber('id')->whereNumber('item')->name('api.price-list.drafts.items.unit');
         Route::delete('/price-list/drafts/{id}/items/{item}', [PriceListDraftController::class, 'removeItem'])->whereNumber('id')->whereNumber('item')->name('api.price-list.drafts.items.destroy');
         Route::post('/price-list/drafts/{id}/vendors', [PriceListDraftController::class, 'addVendors'])->whereNumber('id')->name('api.price-list.drafts.vendors.store');
         Route::delete('/price-list/drafts/{id}/vendors/{vendor}', [PriceListDraftController::class, 'removeVendor'])->whereNumber('id')->whereNumber('vendor')->name('api.price-list.drafts.vendors.destroy');
         Route::put('/price-list/drafts/{id}/cells', [PriceListDraftController::class, 'setCell'])->whereNumber('id')->name('api.price-list.drafts.cells');
+        Route::put('/price-list/drafts/{id}/notes', [PriceListDraftController::class, 'setNote'])->whereNumber('id')->name('api.price-list.drafts.notes');
         Route::put('/price-list/drafts/{id}/vendors/{vendor}', [PriceListDraftController::class, 'setVendorTerms'])->whereNumber('id')->whereNumber('vendor')->name('api.price-list.drafts.vendors.terms');
-        Route::post('/price-list/drafts/{id}/finish', [PriceListDraftController::class, 'finish'])->whereNumber('id')->name('api.price-list.drafts.finish');
+        Route::post('/price-list/drafts/{id}/submit', [PriceListDraftController::class, 'submit'])->whereNumber('id')->name('api.price-list.drafts.submit');
+        Route::post('/price-list/drafts/{id}/finish', [PriceListDraftController::class, 'submit'])->whereNumber('id')->name('api.price-list.drafts.finish');
         Route::delete('/price-list/drafts/{id}', [PriceListDraftController::class, 'destroy'])->whereNumber('id')->name('api.price-list.drafts.destroy');
+    });
+    Route::middleware('permission:po.approve_director')->group(function () {
+        Route::put('/price-list/drafts/{id}/choice', [PriceListDraftController::class, 'choose'])->whereNumber('id')->name('api.price-list.drafts.choice');
+        Route::post('/price-list/drafts/{id}/approve', [PriceListDraftController::class, 'approve'])->whereNumber('id')->name('api.price-list.drafts.approve');
+        Route::post('/price-list/drafts/{id}/return', [PriceListDraftController::class, 'return'])->whereNumber('id')->name('api.price-list.drafts.return');
     });
     Route::middleware('permission:rfq.view')->group(function () {
         Route::get('/price-list/matrix', [PriceListController::class, 'matrix'])->name('api.price-list.matrix');
@@ -810,6 +842,79 @@ Route::middleware('auth:sanctum')->group(function (): void {
     // PHASE 8 — Tracking masters + modules.
     Route::get('/customers', [MasterDataController::class, 'customers'])
         ->middleware('permission:master.customer.view')->name('api.customers');
+    Route::post('/customers', [MasterDataController::class, 'storeCustomer'])->middleware(['permission:master.customer.manage', 'throttle:60,1'])->name('api.customers.store');
+    Route::put('/customers/{customer}', [MasterDataController::class, 'updateCustomer'])->whereNumber('customer')->middleware('permission:master.customer.manage')->name('api.customers.update');
+
+    // Sales Quotation — SalesQuotationService: the Direktur approves prices and terms; the customer's PO is checked;
+    // confirmed it becomes the one Sales Order.
+    Route::prefix('sales-quotations')->group(function (): void {
+        $c = SalesQuotationController::class;
+        Route::get('/', [$c, 'index'])->middleware('permission:sq.view')->name('api.sales-quotations.index');
+        Route::get('/{quotation}', [$c, 'show'])->whereNumber('quotation')->middleware('permission:sq.view')->name('api.sales-quotations.show');
+        Route::post('/', [$c, 'store'])->middleware(['permission:sq.create', 'throttle:60,1'])->name('api.sales-quotations.store');
+        Route::put('/{quotation}', [$c, 'update'])->whereNumber('quotation')->middleware('permission:sq.create')->name('api.sales-quotations.update');
+        Route::post('/{quotation}/submit', [$c, 'submit'])->whereNumber('quotation')->middleware(['permission:sq.create', 'throttle:60,1'])->name('api.sales-quotations.submit');
+        Route::post('/{quotation}/decide', [$c, 'decide'])->whereNumber('quotation')->middleware(['permission:sq.approve', 'throttle:60,1'])->name('api.sales-quotations.decide');
+        Route::post('/{quotation}/revise', [$c, 'revise'])->whereNumber('quotation')->middleware(['permission:sq.create', 'throttle:30,1'])->name('api.sales-quotations.revise');
+        Route::post('/{quotation}/respond', [$c, 'respond'])->whereNumber('quotation')->middleware(['permission:sq.create', 'throttle:30,1'])->name('api.sales-quotations.respond');
+        Route::post('/{quotation}/check-po', [$c, 'checkPo'])->whereNumber('quotation')->middleware(['permission:sq.create', 'throttle:30,1'])->name('api.sales-quotations.check-po');
+        Route::post('/{quotation}/confirm', [$c, 'confirm'])->whereNumber('quotation')->middleware(['permission:sq.create', 'throttle:30,1'])->name('api.sales-quotations.confirm');
+        Route::post('/{quotation}/cancel', [$c, 'cancel'])->whereNumber('quotation')->middleware('permission:sq.create')->name('api.sales-quotations.cancel');
+        Route::post('/{quotation}/link', [$c, 'link'])->whereNumber('quotation')->middleware(['permission:sq.create', 'throttle:30,1'])->name('api.sales-quotations.link');
+        Route::delete('/{quotation}/link', [$c, 'revokeLink'])->whereNumber('quotation')->middleware('permission:sq.create')->name('api.sales-quotations.link.destroy');
+        Route::post('/{quotation}/attachments', [$c, 'addAttachments'])->whereNumber('quotation')->middleware(['permission:sq.create', 'throttle:30,1'])->name('api.sales-quotations.attachments.store');
+        Route::get('/{quotation}/attachments/{attachment}', [$c, 'attachment'])->whereNumber(['quotation', 'attachment'])->middleware('permission:sq.view')->name('api.sales-quotations.attachments.show');
+        Route::delete('/{quotation}/attachments/{attachment}', [$c, 'deleteAttachment'])->whereNumber(['quotation', 'attachment'])->middleware('permission:sq.create')->name('api.sales-quotations.attachments.destroy');
+    });
+
+    // Sales Information (SI) — reference data for selling; not a stage between quotation and order.
+    Route::prefix('sales-information')->group(function (): void {
+        $c = SalesInformationController::class;
+        Route::get('/', [$c, 'index'])->middleware('permission:si.view')->name('api.sales-information.index');
+        Route::get('/reference', [$c, 'reference'])->middleware('permission:si.view')->name('api.sales-information.reference');
+        Route::get('/{information}', [$c, 'show'])->whereNumber('information')->middleware('permission:si.view')->name('api.sales-information.show');
+        Route::post('/', [$c, 'store'])->middleware(['permission:si.manage', 'throttle:60,1'])->name('api.sales-information.store');
+        Route::put('/{information}', [$c, 'update'])->whereNumber('information')->middleware('permission:si.manage')->name('api.sales-information.update');
+    });
+
+    // Sales Order — SalesOrderService. Its goods leave through Item Request → Delivery Order (Penjualan).
+    Route::prefix('sales-orders')->group(function (): void {
+        $c = SalesOrderController::class;
+        Route::get('/', [$c, 'index'])->middleware('permission:so.view')->name('api.sales-orders.index');
+        Route::get('/items/{item}/units', [$c, 'units'])->whereNumber('item')->middleware('permission:so.create')->name('api.sales-orders.units');
+        Route::get('/{order}', [$c, 'show'])->whereNumber('order')->middleware('permission:so.view')->name('api.sales-orders.show');
+        Route::post('/', [$c, 'store'])->middleware(['permission:so.create', 'throttle:60,1'])->name('api.sales-orders.store');
+        Route::put('/{order}', [$c, 'update'])->whereNumber('order')->middleware('permission:so.create')->name('api.sales-orders.update');
+        Route::post('/{order}/submit', [$c, 'submit'])->whereNumber('order')->middleware(['permission:so.create', 'throttle:60,1'])->name('api.sales-orders.submit');
+        Route::post('/{order}/decide', [$c, 'decide'])->whereNumber('order')->middleware(['permission:so.approve_manager|so.approve_director', 'throttle:60,1'])->name('api.sales-orders.decide');
+        Route::post('/{order}/request-goods', [$c, 'requestGoods'])->whereNumber('order')->middleware(['permission:so.process', 'throttle:30,1'])->name('api.sales-orders.request-goods');
+        Route::post('/{order}/shipments/{fulfillment}/delivered', [$c, 'delivered'])->whereNumber('order')->whereNumber('fulfillment')->middleware(['permission:so.process|item_request.handover', 'throttle:60,1'])->name('api.sales-orders.delivered');
+        Route::get('/{order}/shipments/{fulfillment}/photo', [$c, 'deliveredPhoto'])->whereNumber('order')->whereNumber('fulfillment')->middleware('permission:so.view')->name('api.sales-orders.delivered-photo');
+        Route::post('/{order}/attachments', [$c, 'addAttachments'])->whereNumber('order')->middleware(['permission:so.create', 'throttle:30,1'])->name('api.sales-orders.attachments.store');
+        Route::get('/{order}/attachments/{attachment}', [$c, 'attachment'])->whereNumber(['order', 'attachment'])->middleware('permission:so.view')->name('api.sales-orders.attachments.show');
+        Route::delete('/{order}/attachments/{attachment}', [$c, 'deleteAttachment'])->whereNumber(['order', 'attachment'])->middleware('permission:so.create')->name('api.sales-orders.attachments.destroy');
+        Route::post('/{order}/close', [$c, 'close'])->whereNumber('order')->middleware('permission:so.process')->name('api.sales-orders.close');
+        Route::post('/{order}/cancel', [$c, 'cancel'])->whereNumber('order')->middleware('permission:so.cancel')->name('api.sales-orders.cancel');
+    });
+
+    // Master Warehouse: warehouses, their levels and locations (racks)
+    Route::prefix('master/warehouses')->group(function (): void {
+        $c = WarehouseMasterController::class;
+        Route::middleware('permission:master.warehouse.view')->group(function () use ($c): void {
+            Route::get('/', [$c, 'index'])->name('api.warehouse-master.index');
+            Route::get('/{warehouse}', [$c, 'show'])->whereNumber('warehouse')->name('api.warehouse-master.show');
+            Route::get('/{warehouse}/locations/{location}/items', [$c, 'items'])->whereNumber(['warehouse', 'location'])->name('api.warehouse-master.items');
+        });
+        Route::post('/', [$c, 'store'])->middleware(['permission:master.warehouse.manage', 'throttle:60,1'])->name('api.warehouse-master.store');
+        Route::put('/{warehouse}', [$c, 'update'])->whereNumber('warehouse')->middleware('permission:master.warehouse.manage')->name('api.warehouse-master.update');
+        Route::middleware('permission:master.location.manage')->group(function () use ($c): void {
+            Route::post('/{warehouse}/locations', [$c, 'storeLocation'])->whereNumber('warehouse')->name('api.warehouse-master.locations.store');
+            Route::post('/{warehouse}/locations/generate', [$c, 'generate'])->whereNumber('warehouse')->middleware('throttle:120,1')->name('api.warehouse-master.locations.generate');
+            Route::post('/{warehouse}/locations/bulk', [$c, 'bulk'])->whereNumber('warehouse')->name('api.warehouse-master.locations.bulk');
+            Route::put('/{warehouse}/locations/{location}', [$c, 'updateLocation'])->whereNumber(['warehouse', 'location'])->name('api.warehouse-master.locations.update');
+            Route::post('/{warehouse}/locations/{location}/items', [$c, 'assign'])->whereNumber(['warehouse', 'location'])->name('api.warehouse-master.locations.assign');
+        });
+    });
     Route::get('/projects', [MasterDataController::class, 'projects'])
         ->middleware('permission:master.project.view')->name('api.projects');
     Route::get('/workshops', [MasterDataController::class, 'workshops'])
@@ -962,6 +1067,11 @@ Route::middleware('auth:sanctum')->group(function (): void {
         Route::post('/productions', [$mo, 'store'])->middleware(['permission:mrp.create', 'throttle:60,1'])->name('api.mrp.productions.store');
         Route::put($p, [$mo, 'update'])->whereNumber('production')->middleware('permission:mrp.create')->name('api.mrp.productions.update');
         Route::post("{$p}/confirm", [$mo, 'confirm'])->whereNumber('production')->middleware('permission:mrp.confirm')->name('api.mrp.productions.confirm');
+        Route::post("{$p}/decide", [$mo, 'decide'])->whereNumber('production')->middleware(['permission:mrp.approve_manager|mrp.approve_director', 'throttle:60,1'])->name('api.mrp.productions.decide');
+        Route::post("{$p}/components", [$mo, 'addComponent'])->whereNumber('production')->middleware(['permission:mrp.create|mrp.confirm', 'throttle:120,1'])->name('api.mrp.productions.components.store');
+        Route::post("{$p}/leftovers", [$mo, 'setLeftover'])->whereNumber('production')->middleware(['permission:mrp.create|mrp.confirm|mrp.record', 'throttle:120,1'])->name('api.mrp.productions.leftovers.store');
+        Route::delete("{$p}/leftovers/{leftover}", [$mo, 'removeLeftover'])->whereNumber(['production', 'leftover'])->middleware('permission:mrp.create|mrp.confirm|mrp.record')->name('api.mrp.productions.leftovers.destroy');
+        Route::delete("{$p}/components/{component}", [$mo, 'removeComponent'])->whereNumber(['production', 'component'])->middleware('permission:mrp.create|mrp.confirm')->name('api.mrp.productions.components.destroy');
         Route::post("{$p}/start", [$mo, 'start'])->whereNumber('production')->middleware('permission:mrp.record')->name('api.mrp.productions.start');
         Route::post("{$p}/entries", [$mo, 'storeEntry'])->whereNumber('production')->middleware('permission:mrp.record')->name('api.mrp.productions.entries.store');
         Route::delete("{$p}/entries/{entry}", [$mo, 'voidEntry'])->whereNumber(['production', 'entry'])->middleware('permission:mrp.record')->name('api.mrp.productions.entries.void');
@@ -981,7 +1091,7 @@ Route::middleware('auth:sanctum')->group(function (): void {
     // The document's own view rule is checked in the controller (DocumentRegistry::canView), so no extra permission key.
     Route::prefix('documents')->group(function (): void {
         $c = DocumentController::class;
-        $types = 'item_request|delivery_order|ppb_draft|purchase_request|purchase_order|receipt|purchase_return|price_list_draft';
+        $types = 'item_request|delivery_order|ppb_draft|purchase_request|purchase_order|receipt|purchase_return|price_list_draft|stock_adjustment|stock_opname|mrp_order|disassembly_order|sales_order';
         Route::get('/activities/mine', [$c, 'myActivities'])->name('api.documents.activities.mine');
         Route::prefix('{type}/{id}')->where(['type' => $types, 'id' => '[0-9]+'])->group(function () use ($c): void {
             Route::get('/related', [$c, 'related'])->name('api.documents.related');
@@ -1018,6 +1128,9 @@ Route::middleware('auth:sanctum')->group(function (): void {
         Route::post('/orders', [$c, 'store'])->middleware(['permission:disassembly.create', 'throttle:60,1'])->name('api.disassembly.orders.store');
         Route::put($o, [$c, 'update'])->whereNumber('order')->middleware('permission:disassembly.create')->name('api.disassembly.orders.update');
         Route::post("{$o}/confirm", [$c, 'confirm'])->whereNumber('order')->middleware('permission:disassembly.confirm')->name('api.disassembly.orders.confirm');
+        Route::post("{$o}/decide", [$c, 'decide'])->whereNumber('order')->middleware(['permission:disassembly.approve_manager|disassembly.approve_director', 'throttle:60,1'])->name('api.disassembly.orders.decide');
+        Route::post("{$o}/components", [$c, 'addComponent'])->whereNumber('order')->middleware(['permission:disassembly.create|disassembly.confirm', 'throttle:120,1'])->name('api.disassembly.orders.components.store');
+        Route::delete("{$o}/components/{component}", [$c, 'removeComponent'])->whereNumber(['order', 'component'])->middleware('permission:disassembly.create|disassembly.confirm')->name('api.disassembly.orders.components.destroy');
         Route::post("{$o}/start", [$c, 'start'])->whereNumber('order')->middleware('permission:disassembly.record')->name('api.disassembly.orders.start');
         Route::post("{$o}/entries", [$c, 'storeEntry'])->whereNumber('order')->middleware('permission:disassembly.record')->name('api.disassembly.orders.entries.store');
         Route::delete("{$o}/entries/{entry}", [$c, 'voidEntry'])->whereNumber(['order', 'entry'])->middleware('permission:disassembly.record')->name('api.disassembly.orders.entries.void');

@@ -1,0 +1,183 @@
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { api } from '@/lib/api'
+import type { OrderApproval } from '@/features/mrp/api'
+import type { Paginated } from '@/types/inventory'
+
+export type SoStatus = 'DRAFT' | 'WAITING' | 'CONFIRMED' | 'DONE' | 'CANCELLED'
+export type Delivery = 'NONE' | 'PARTIAL' | 'FULL' | 'DELIVERED'
+type Variant = 'warning' | 'default' | 'success' | 'neutral' | 'danger'
+
+export const SO_STATUS: Record<SoStatus, { label: string; variant: Variant }> = {
+  DRAFT: { label: 'Draft', variant: 'neutral' },
+  WAITING: { label: 'Waiting approval', variant: 'warning' },
+  CONFIRMED: { label: 'Approved', variant: 'default' },
+  DONE: { label: 'Done', variant: 'success' },
+  CANCELLED: { label: 'Cancelled', variant: 'neutral' },
+}
+export const DELIVERY: Record<Delivery, { label: string; variant: Variant }> = {
+  NONE: { label: 'Not shipped', variant: 'neutral' },
+  PARTIAL: { label: 'Partly shipped', variant: 'warning' },
+  FULL: { label: 'Shipped', variant: 'default' },
+  DELIVERED: { label: 'Delivered', variant: 'success' },
+}
+export const SO_ACTIVITY: Record<string, string> = {
+  CREATED: 'Created', UPDATED: 'Updated', SUBMITTED: 'Sent to approval', APPROVED_MANAGER: 'Approved by the Manager', APPROVED_DIRECTOR: 'Approved by the Direktur',
+  RETURNED: 'Returned to draft', REQUESTED: 'Goods asked from the warehouse', CREATED_FROM_SQ: 'Made from the approved quotation', REVISION_APPLIED: 'Quotation revision applied', REVIEW_REQUIRED: 'On hold: quotation revised', REVIEW_CLEARED: 'Hold lifted', DELIVERED: 'Received by the customer', CLOSED: 'Closed', CANCELLED: 'Cancelled',
+  FILES_ADDED: 'Documents uploaded', FILE_REMOVED: 'Document removed', REQUEST_SKIPPED: 'Not asked from the warehouse',
+}
+
+export interface Customer { id: number; name: string; code: string | null; is_active: boolean; address?: string | null; phone?: string | null; email?: string | null; tax_no?: string | null }
+
+export interface So {
+  id: number
+  number: string
+  status: SoStatus
+  customer_name: string
+  customer_po: string | null
+  order_date: string
+  delivery_date: string | null
+  /** null: for who does not see prices (the warehouse) */
+  total: number | null
+  responsible_id: number | null
+  responsible_name: string | null
+  lines_count: number | null
+  from_quotation?: boolean
+  /** on hold: its quotation is being revised */
+  review_required?: boolean
+  /** once approved: how much the warehouse handed over */
+  delivery: Delivery | null
+}
+
+export interface SoLine {
+  id: number; item_id: number | null; item_code: string | null; description: string | null; kind: 'BARANG' | 'JASA' | 'TEXT'
+  /** a text line of the quotation (service, description): never asked from the warehouse */
+  non_stock?: boolean
+  /** free stock of the item now (a guide; stock leaves at the Delivery Order handover) */
+  available?: number | null
+  /** typed freely, not matched to the Product Master yet */
+  free?: boolean
+  qty: number; unit: string | null; base_qty: number; base_unit: string | null
+  price: number | null; discount_pct: number | null; line_total: number | null; note: string | null
+  /** asked from / handed over by the warehouse (Base UOM) */
+  requested: number; issued: number
+}
+
+export interface SoShipment { id: number; no: string | null; shipped_at: string | null; taken_by: string | null; note: string | null; delivered: { on: string; to: string | null; note: string | null; by: string | null; at: string | null } | null }
+
+export interface SoDetail extends So {
+  customer_id: number
+  customer: Customer | null
+  delivery_address: string | null
+  /** how the goods reach the customer (the warehouse goes by it at the handover) */
+  delivery_method?: import('@/components/sales/DeliveryMethod').DeliveryMethod | null
+  delivery_note?: string | null
+  delivery_method_ready?: boolean
+  payment_terms: string | null
+  notes: string | null
+  ppn_rate: number | null
+  subtotal: number | null
+  ppn_amount: number
+  created_by_id: number | null
+  created_by_name: string | null
+  created_at: string | null
+  close_reason: string | null
+  cancel_reason: string | null
+  approval: OrderApproval | null
+  /** the quotation it was made from (never changes) and the version in force */
+  quotation?: { id: number; label: string; current_id: number | null; current_label: string | null; approved_at: string | null; approved_by: string | null; latest_id: number } | null
+  /** made by hand before quotations existed */
+  legacy?: boolean
+  review_note?: string | null
+  /** something is still to be asked from the warehouse */
+  can_request: boolean
+  lines: SoLine[]
+  requests: { id: number; number: string; status: string }[]
+  delivery_orders: { no: string; id: number; status: string }[]
+  /** what left the warehouse, and what the customer received */
+  shipments: SoShipment[]
+  can_deliver: boolean
+  activity: { id: number; action: string; note: string | null; user_name: string | null; at: string | null }[]
+  /** the order's documents (the customer's PO …): only for who sees its prices */
+  attachments?: SoFile[]
+  attachments_ready?: boolean
+}
+
+export interface SoFile { id: number; name: string; mime: string | null; size: number; by: string | null; at: string | null }
+
+/** Upload documents to an order; returns the order as it is then. */
+export async function uploadSoFiles(id: number, files: File[]): Promise<SoDetail> {
+  const form = new FormData()
+  files.forEach((f) => form.append('files[]', f))
+  return (await api.post<{ data: SoDetail }>(`/api/sales-orders/${id}/attachments`, form)).data.data
+}
+
+export async function deleteSoFile(id: number, fileId: number): Promise<SoDetail> {
+  return (await api.delete<{ data: SoDetail }>(`/api/sales-orders/${id}/attachments/${fileId}`)).data.data
+}
+
+/** Saves one document, fetched with the session. */
+export async function downloadSoFile(id: number, f: SoFile) {
+  const res = await api.get(`/api/sales-orders/${id}/attachments/${f.id}`, { responseType: 'blob' })
+  const url = URL.createObjectURL(res.data as Blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = f.name
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(url), 10_000)
+}
+
+export interface SoPayload {
+  customer_id: number; customer_po: string | null; order_date: string; delivery_date: string | null; delivery_address: string | null; payment_terms: string | null; ppn_rate: number; notes: string | null
+  delivery_method: import('@/components/sales/DeliveryMethod').DeliveryMethod; delivery_note: string | null
+  /** item_id null = typed freely: the warehouse matches it to the Product Master when verifying the Item Request */
+  lines: { item_id: number | null; description: string; qty: string; unit: string | null; price: string; discount_pct: string; note: string | null }[]
+}
+
+const KEY = 'sales-orders'
+
+export function useSos(params: { search?: string; status?: string; from?: string; to?: string; page?: number }) {
+  return useQuery({ queryKey: [KEY, 'list', params], queryFn: async () => (await api.get<Paginated<So>>('/api/sales-orders', { params })).data, placeholderData: keepPreviousData })
+}
+
+export function useSo(id: number) {
+  return useQuery({ queryKey: [KEY, id], queryFn: async () => (await api.get<{ data: SoDetail }>(`/api/sales-orders/${id}`)).data.data })
+}
+
+export function useSaveSo() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: async ({ id, data }: { id?: number; data: SoPayload }) => (id ? await api.put<{ data: SoDetail }>(`/api/sales-orders/${id}`, data) : await api.post<{ data: SoDetail }>('/api/sales-orders', data)).data.data,
+    onSuccess: () => qc.invalidateQueries({ queryKey: [KEY] }),
+  })
+}
+
+export function useSoStep(id: number) {
+  const qc = useQueryClient()
+  const onSuccess = () => { void qc.invalidateQueries({ queryKey: [KEY] }); void qc.invalidateQueries({ queryKey: ['item-requests'] }) }
+  const post = async (path: string, body?: Record<string, unknown>) => (await api.post<{ data: SoDetail }>(`/api/sales-orders/${id}/${path}`, body ?? {})).data.data
+  return {
+    submit: useMutation({ mutationFn: (note: string | null) => post('submit', { note }), onSuccess }),
+    decide: useMutation({ mutationFn: (d: { action: 'APPROVE' | 'RETURN'; note: string | null }) => post('decide', d), onSuccess }),
+    requestGoods: useMutation({ mutationFn: async () => (await api.post<{ data: { id: number; number: string } }>(`/api/sales-orders/${id}/request-goods`)).data.data, onSuccess }),
+    delivered: useMutation({ mutationFn: ({ shipment, ...d }: { shipment: number; delivered_on: string; delivered_to: string; note: string | null; photo: string }) => post(`shipments/${shipment}/delivered`, d), onSuccess }),
+    close: useMutation({ mutationFn: (reason: string | null) => post('close', { reason }), onSuccess }),
+    cancel: useMutation({ mutationFn: (reason: string | null) => post('cancel', { reason }), onSuccess }),
+  }
+}
+
+/** The proof of receipt of a shipment (needs the session). */
+export async function shipmentProof(order: number, shipment: number): Promise<Blob> {
+  return (await api.get(`/api/sales-orders/${order}/shipments/${shipment}/photo`, { responseType: 'blob' })).data as Blob
+}
+
+export function useCustomers(params: { search?: string; is_active?: string } = {}) {
+  return useQuery({ queryKey: ['customers', params], queryFn: async () => (await api.get<{ data: Customer[] }>('/api/customers', { params: { ...params, limit: 2000 } })).data.data })
+}
+
+export function useSaveCustomer() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: async ({ id, ...data }: Partial<Customer> & { id?: number }) => (id ? await api.put<{ data: Customer }>(`/api/customers/${id}`, data) : await api.post<{ data: Customer }>('/api/customers', data)).data.data,
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['customers'] }),
+  })
+}

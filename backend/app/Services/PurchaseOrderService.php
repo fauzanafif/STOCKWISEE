@@ -6,6 +6,7 @@ use App\Models\PurchaseOrder;
 use App\Models\PurchaseOrderItem;
 use App\Models\User;
 use App\Services\Notifications\NotificationDispatcher;
+use App\Support\PoHeader;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -39,12 +40,13 @@ class PurchaseOrderService
     {
         $po = DB::transaction(function () use ($user, $data) {
             $date = \Illuminate\Support\Carbon::parse($data['date']);
-            $number = $this->numbers->next('PO', 'MANUAL', $date);
+            // ordered directly, not from a Purchase Request: PO/MN/XI/26/001
+            $number = $this->numbers->next('PO', 'MN', $date);
             preg_match('/(\d+)$/', $number, $m);
 
             $po = PurchaseOrder::create([
                 'number' => $number,
-                'prefix' => 'MANUAL',
+                'prefix' => 'MN',
                 'year' => (int) $date->format('y'),
                 'month' => (int) $date->format('n'),
                 'sequence' => (int) $m[1],
@@ -55,7 +57,8 @@ class PurchaseOrderService
                 'status' => 'DRAFT',
                 'notes' => $data['notes'] ?? null,
                 'created_by' => $user->id,
-            ]);
+            ] + PoHeader::columns($data, (int) $data['vendor_id']));
+            PoHeader::saveAddress($user, $data, (int) $data['vendor_id']);
 
             $subtotal = 0.0;
             foreach ($data['items'] as $line) {
@@ -121,9 +124,11 @@ class PurchaseOrderService
      * Purchasing completes the entry (vendor, prices, maybe quantities) — or fixes a PO the Direktur
      * sent back — and submits it to the Direktur.
      *
-     * One PO = one vendor: every line is bought from vendor_id.
+     * One PO = one vendor: every line is bought from vendor_id, the Direktur's pick in the Purchase Information.
      *
-     * @param  array{vendor_id:int, expected_date?:?string, notes?:?string, lines:list<array{id:int, qty:float, unit_price:float}>}  $data
+     * Lines in removed_line_ids leave the PO: a Purchase Request's line waits for a PO again, another one goes.
+     *
+     * @param  array{vendor_id:int, expected_date?:?string, notes?:?string, removed_line_ids?:list<int>, lines:list<array{id:int, qty:float, unit_price:float}>}  $data
      */
     public function complete(PurchaseOrder $po, User $user, array $data): PurchaseOrder
     {
@@ -132,11 +137,20 @@ class PurchaseOrderService
             if (! self::editable($po)) {
                 throw ValidationException::withMessages(['status' => 'PO ini tidak bisa diubah lagi.']);
             }
+            $removed = $po->items()->with('approvedPpb')->whereIn('id', $data['removed_line_ids'] ?? [])->get();
+            if ($removed->isNotEmpty() && $removed->count() >= $po->items()->count()) {
+                throw ValidationException::withMessages(['lines' => 'PO harus punya minimal satu barang. Batalkan PO-nya kalau semua barang tidak jadi.']);
+            }
+            foreach ($removed as $line) {
+                $this->takeOut($line, $po, $user);
+            }
             $items = $po->items()->get()->keyBy('id');
+            // the price is the Purchase Information's, as it is now: a price the Direktur found wrong is corrected there
+            $offers = config('stockwise.po_requires_pi', true) ? PoDraftService::piOffers($items->pluck('item_id')) : [];
             foreach ($data['lines'] as $i => $in) {
                 $line = $items->get($in['id']) ?? throw ValidationException::withMessages(["lines.{$i}.id" => 'Baris ini bukan bagian dari PO.']);
                 $qty = round((float) $in['qty'], 2);
-                $price = round((float) $in['unit_price'], 2);
+                $price = round((float) (isset($offers[$line->item_id]) ? $offers[$line->item_id]->price : $in['unit_price']), 2);
                 if ($qty <= 0) {
                     throw ValidationException::withMessages(["lines.{$i}.qty" => "Jumlah {$line->description_raw} harus lebih dari 0."]);
                 }
@@ -144,6 +158,7 @@ class PurchaseOrderService
                 $vendorId = (int) $data['vendor_id'];
                 $line->update(['qty' => $qty, 'unit_price' => $price, 'line_total' => round($qty * $price, 2), 'line_status' => 'PENDING', 'vendor_id' => $vendorId]);
             }
+            PoDraftService::expectPi((int) $data['vendor_id'], $po->items()->get()->map(fn ($l) => ['item_id' => $l->item_id, 'label' => $l->description_raw, 'unit_id' => $l->unit_id, 'price' => (float) $l->unit_price]));
             $subtotal = (float) $po->items()->sum('line_total');
             $first = $po->status === PpbApprovalService::WAITING;
             $po->update([
@@ -153,8 +168,9 @@ class PurchaseOrderService
                 'date' => $first ? now()->toDateString() : $po->date,
                 'status' => 'DRAFT', 'subtotal' => $subtotal, 'tax' => 0, 'total' => $subtotal,
                 'approved_by' => null, 'approved_at' => null,
-            ]);
-            $this->log($po, 'DIAJUKAN', $user, $first ? 'PO dilengkapi dari PPB '.$po->from_ppb_approval : 'PO diperbaiki & diajukan lagi');
+            ] + (PoHeader::ready() ? array_intersect_key($data, array_flip(['supplier_address', 'ship_to_name', 'ship_to_address'])) : []));
+            $this->log($po, 'DIAJUKAN', $user, ($first ? 'PO dilengkapi dari PPB '.$po->from_ppb_approval : 'PO diperbaiki & diajukan lagi')
+                .($removed->isNotEmpty() ? '. Dikeluarkan: '.$removed->pluck('description_raw')->implode(', ') : ''));
         });
         $this->notifyDirector($po, $user);
 
@@ -231,15 +247,45 @@ class PurchaseOrderService
         return $po;
     }
 
-    public function cancel(PurchaseOrder $po, string $reason): PurchaseOrder
+    public function cancel(PurchaseOrder $po, string $reason, ?User $user = null): PurchaseOrder
     {
         abort_if($po->accurate_po_id !== null, 422, 'PO ini berasal dari Accurate — hanya bisa diubah/dibatalkan di Accurate.');
         abort_if(in_array($po->status, ['RECEIVED', 'CLOSED', 'CANCELLED', 'PARTIAL_RECEIVED'], true), 422, 'PO tidak bisa dibatalkan.');
         abort_if($po->items()->where('qty_received', '>', 0)->exists(), 422, 'PO sudah ada penerimaan.');
-        // a STOCKWISE PPB's PO cancelled: the approved PPB gets a new "Menunggu PO" entry at the next scan
-        $po->update(['status' => 'CANCELLED', 'notes' => trim(($po->notes ?? '')."\nDibatalkan: {$reason}")]);
+        DB::transaction(function () use ($po, $reason, $user) {
+            $waiting = $po->status === PpbApprovalService::WAITING;
+            $po->update(['status' => 'CANCELLED', 'notes' => trim(($po->notes ?? '')."\nDibatalkan: {$reason}")]);
+            // its Purchase Request lines wait for a PO again; the cancelled PO keeps its own lines as they were
+            foreach ($user && ! $waiting ? $po->items()->whereNotNull('approved_ppb_id')->with('approvedPpb')->get() : [] as $line) {
+                if ($line->approvedPpb && ! $this->ordered($line)) {
+                    app(PpbApprovalService::class)->waitingEntry($line->approvedPpb->no_ppb, $user)->items()->create(PpbApprovalService::waitingValues($line->approvedPpb));
+                }
+            }
+        });
+        app(ItemRequestFulfillmentService::class)->refreshWaiting();
 
         return $po;
+    }
+
+    /** A line leaves a PO not approved yet: a Purchase Request's line goes back to the items waiting for a PO. */
+    private function takeOut(PurchaseOrderItem $line, PurchaseOrder $po, User $user): void
+    {
+        if (! $line->approvedPpb || ! PpbApprovalService::isStockwise($line->approvedPpb->no_ppb)) {
+            $line->quotes()->delete();
+            $line->delete();
+
+            return;
+        }
+        $entry = app(PpbApprovalService::class)->waitingEntry($line->approvedPpb->no_ppb, $user, $po->id);
+        $line->update(['purchase_order_id' => $entry->id] + PpbApprovalService::waitingValues($line->approvedPpb)
+            + (ReceiptConversion::ready() ? ['requested_base_qty' => null] : []));
+    }
+
+    /** Is the Purchase Request line of this one in another PO (or waiting for one) already? */
+    private function ordered(PurchaseOrderItem $line): bool
+    {
+        return PurchaseOrderItem::where('approved_ppb_id', $line->approved_ppb_id)->whereKeyNot($line->id)
+            ->whereHas('purchaseOrder', fn ($p) => $p->where('status', '!=', 'CANCELLED'))->exists();
     }
 
     /**
@@ -269,12 +315,12 @@ class PurchaseOrderService
         $item = ! empty($line['item_id']) ? \App\Models\Item::find($line['item_id']) : null;
         $unit = ! empty($line['unit_id']) ? \App\Models\Unit::find($line['unit_id']) : null;
         try {
-            $ratio = app(UomConverter::class)->documentRatio($item, $unit);
+            [$ratio, $base] = app(UomConverter::class)->orderRatio($item, $unit);
         } catch (ValidationException) {
             return [];
         }
 
-        return $item && $unit ? ['unit_ratio' => $ratio, 'base_unit' => UomConverter::isOne($ratio) ? null : $item->unit?->code] : [];
+        return $item && $unit ? ['unit_ratio' => $ratio, 'base_unit' => $base] : [];
     }
 
     private function log(PurchaseOrder $po, string $action, User $user, ?string $note): void

@@ -26,7 +26,7 @@ class StockOpnameController extends Controller
                 'items as counted_count' => fn ($q) => $q->where('count_status', 'COUNTED'),
                 'items as diff_count' => fn ($q) => $q->whereRaw('abs(difference) > 0.001'),
             ])
-            ->latest();
+            ->latest()->orderByDesc('id');
         // a controlled-workflow status also finds the documents saved with its earlier equivalent
         $request->whenFilled('status', fn ($v) => $query->whereIn('status', StockOpname::statusesFor(strtoupper((string) $v))));
         $request->whenFilled('warehouse_id', fn ($v) => $query->where('warehouse_id', $v));
@@ -34,7 +34,10 @@ class StockOpnameController extends Controller
         $request->whenFilled('source', fn ($v) => $v === 'accurate'
             ? $query->whereNotNull('accurate_itemadj_id')
             : ($v === 'internal' ? $query->whereNull('accurate_itemadj_id') : null));
-        $request->whenFilled('search', fn ($v) => $query->where('number', 'like', '%'.trim((string) $v).'%'));
+        foreach (\App\Support\LooseSearch::words($request->string('search')->value()) as $w) {
+            $query->where(fn ($q) => $q->where('number', 'like', "%{$w}%")->orWhere('notes', 'like', "%{$w}%")
+                ->orWhereHas('warehouse', fn ($h) => $h->where('code', 'like', "%{$w}%")->orWhere('name', 'like', "%{$w}%")));
+        }
         $request->whenFilled('date_from', fn ($v) => $query->whereDate('scheduled_date', '>=', $v));
         $request->whenFilled('date_to', fn ($v) => $query->whereDate('scheduled_date', '<=', $v));
 
@@ -84,12 +87,11 @@ class StockOpnameController extends Controller
         $request->whenFilled('opname_id', fn ($v) => $query->where('so.id', (int) $v));
         $request->whenFilled('date_from', fn ($v) => $query->whereDate('so.scheduled_date', '>=', $v));
         $request->whenFilled('date_to', fn ($v) => $query->whereDate('so.scheduled_date', '<=', $v));
-        $request->whenFilled('search', function ($v) use ($query) {
-            $like = '%'.trim((string) $v).'%';
-            $query->where(fn ($q) => $q->where('so.number', 'like', $like)
-                ->orWhere('it.code', 'like', $like)
-                ->orWhereLoose('it.description', (string) $v));
-        });
+        foreach (\App\Support\LooseSearch::words($request->string('search')->value()) as $w) {
+            $query->where(fn ($q) => $q->where('so.number', 'like', "%{$w}%")
+                ->orWhere('it.code', 'like', "%{$w}%")
+                ->orWhereLoose('it.description', $w)->orWhereIn('it.id', \App\Models\ItemAlias::itemIds($w)));
+        }
         if ($canReview && $request->boolean('only_diff')) {
             $query->whereRaw('abs(stock_opname_items.difference) > 0.001');
         }

@@ -55,5 +55,14 @@ return new class extends Migration
                 MODIFY physical_qty DECIMAL({$total},{$places}) NULL,
                 MODIFY difference DECIMAL({$total},{$places}) GENERATED ALWAYS AS (physical_qty - system_qty) STORED");
         }
+        // PostgreSQL: a column a generated column reads cannot change type, so difference is dropped and made
+        // again (it holds nothing of its own) — nullable, as on MySQL: no physical count yet = no difference
+        if (DB::connection()->getDriverName() === 'pgsql') {
+            DB::statement('ALTER TABLE stock_opname_items DROP COLUMN difference');
+            DB::statement("ALTER TABLE stock_opname_items
+                ALTER COLUMN system_qty TYPE NUMERIC({$total},{$places}),
+                ALTER COLUMN physical_qty TYPE NUMERIC({$total},{$places})");
+            DB::statement("ALTER TABLE stock_opname_items ADD COLUMN difference NUMERIC({$total},{$places}) GENERATED ALWAYS AS (physical_qty - system_qty) STORED");
+        }
     }
 };

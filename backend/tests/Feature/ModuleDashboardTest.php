@@ -47,7 +47,7 @@ class ModuleDashboardTest extends TestCase
         $this->getJson('/api/preferences/dashboard:po')->assertOk()->assertJsonPath('data', null);
         $layout = ['order' => ['kpis', 'todo', 'trend'], 'hidden' => ['top'], 'size' => ['trend' => 12]];
         $this->putJson('/api/preferences/dashboard:po', ['value' => $layout])->assertOk();
-        $this->assertSame($layout, $this->getJson('/api/preferences/dashboard:po')->json('data'));
+        $this->assertEquals($layout, $this->getJson('/api/preferences/dashboard:po')->json('data')); // key order is not meaning (MySQL's JSON reorders keys)
         $this->getJson('/api/preferences/bad key!')->assertNotFound();
 
         $this->actingAsRole('purchasing', ['username' => 'lain']);

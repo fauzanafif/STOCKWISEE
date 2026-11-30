@@ -54,7 +54,7 @@ class UomFlowTest extends TestCase
     private function requestRolls(float $qty, string $unit = 'ROL'): array
     {
         $this->actingAsRole('karyawan');
-        $req = $this->postJson('/api/item-requests', ['lines' => [['deskripsi_barang' => 'kabel', 'qty' => $qty, 'satuan' => $unit]]])->assertCreated()->json('data');
+        $req = $this->postJson('/api/item-requests', ['needed_date' => '2026-12-31', 'lines' => [['deskripsi_barang' => 'kabel', 'qty' => $qty, 'satuan' => $unit]]])->assertCreated()->json('data');
         $this->actingAsRole('admin_gudang');
         $done = $this->postJson("/api/item-requests/{$req['id']}/process", ['lines' => [$req['lines'][0]['id'] => ['item_id' => $this->cable->id]]])->assertOk()->json('data');
 
@@ -63,6 +63,7 @@ class UomFlowTest extends TestCase
 
     public function test_2_rolls_with_150_meters_in_stock_give_150_meters_and_buy_50_then_a_roll_adds_100(): void
     {
+        config(['stockwise.po_requires_pi' => false]); // the older quotation flow: its price comes from the quotation
         [$id, $line] = $this->requestRolls(2);
         // the original is kept beside what it makes
         $this->assertEquals([2, 'ROL', 100, 200, 'MTR', 200], [$line['requested_qty'], $line['requested_unit'], $line['unit_ratio'], $line['qty'], $line['satuan'], $line['approved_qty']]);
@@ -135,7 +136,7 @@ class UomFlowTest extends TestCase
     public function test_the_warehouse_picks_an_item_before_verifying_and_the_asked_unit_survives(): void
     {
         $this->actingAsRole('karyawan');
-        $req = $this->postJson('/api/item-requests', ['lines' => [['deskripsi_barang' => 'kabel', 'qty' => 3, 'satuan' => 'ROL']]])->json('data');
+        $req = $this->postJson('/api/item-requests', ['needed_date' => '2026-12-31', 'lines' => [['deskripsi_barang' => 'kabel', 'qty' => 3, 'satuan' => 'ROL']]])->json('data');
         $line = \App\Models\ItemRequestLine::find($req['lines'][0]['id']);
         $line->matchTo($this->cable->load('unit'))->save();
         $this->assertEquals(['MTR', 'ROL', 3], [$line->satuan, $line->requested_unit, $line->requested_qty]);
@@ -148,7 +149,7 @@ class UomFlowTest extends TestCase
     {
         $box = Unit::where('code', 'BOX')->first();
         $this->actingAsRole('karyawan');
-        $req = $this->postJson('/api/item-requests', ['lines' => [['deskripsi_barang' => 'kabel', 'qty' => 2, 'satuan' => 'BOX']]])->json('data');
+        $req = $this->postJson('/api/item-requests', ['needed_date' => '2026-12-31', 'lines' => [['deskripsi_barang' => 'kabel', 'qty' => 2, 'satuan' => 'BOX']]])->json('data');
         $id = $req['lines'][0]['id'];
         $this->actingAsRole('admin_gudang');
         $this->postJson("/api/item-requests/{$req['id']}/process", ['lines' => [$id => ['item_id' => $this->cable->id]]])->assertStatus(422)->assertJsonValidationErrors("lines.{$id}.item_id");
@@ -164,7 +165,7 @@ class UomFlowTest extends TestCase
         $other = Item::factory()->create(['code' => 'KBL.002', 'description' => 'Kabel lain', 'unit_id' => $this->cable->unit_id, 'is_active' => true]);
         ItemUnitConversion::create(['item_id' => $other->id, 'unit_id' => $this->roll->id, 'ratio' => 50]);
         $this->actingAsRole('karyawan');
-        $req = $this->postJson('/api/item-requests', ['lines' => [['deskripsi_barang' => 'kabel', 'qty' => 3, 'satuan' => 'ROL']]])->json('data');
+        $req = $this->postJson('/api/item-requests', ['needed_date' => '2026-12-31', 'lines' => [['deskripsi_barang' => 'kabel', 'qty' => 3, 'satuan' => 'ROL']]])->json('data');
         $this->actingAsRole('admin_gudang');
         $lines = $this->postJson("/api/item-requests/{$req['id']}/process", ['lines' => [$req['lines'][0]['id'] => ['items' => [['item_id' => $this->cable->id, 'qty' => 1], ['item_id' => $other->id, 'qty' => 2]]]]])->assertOk()->json('data.lines');
         $this->assertEquals([[100, 100, 1], [100, 50, 2]], array_map(fn ($l) => [$l['approved_qty'], $l['unit_ratio'], $l['requested_qty']], $lines));
@@ -175,14 +176,14 @@ class UomFlowTest extends TestCase
         // the item's own unit, no unit at all: as before
         foreach ([['MTR', 5], [null, 7]] as [$unit, $qty]) {
             $this->actingAsRole('karyawan');
-            $req = $this->postJson('/api/item-requests', ['lines' => [['deskripsi_barang' => 'kabel', 'qty' => $qty, 'satuan' => $unit]]])->json('data');
+            $req = $this->postJson('/api/item-requests', ['needed_date' => '2026-12-31', 'lines' => [['deskripsi_barang' => 'kabel', 'qty' => $qty, 'satuan' => $unit]]])->json('data');
             $this->actingAsRole('admin_gudang');
             $l = $this->postJson("/api/item-requests/{$req['id']}/process", ['lines' => [$req['lines'][0]['id'] => ['item_id' => $this->cable->id]]])->assertOk()->json('data.lines.0');
             $this->assertEquals([$qty, 'MTR', $qty, null, null, false], [$l['qty'], $l['satuan'], $l['approved_qty'], $l['requested_unit'], $l['unit_ratio'], $l['uom_unmapped']]);
         }
         // words the master does not know: counted as written and marked for mapping
         $this->actingAsRole('karyawan');
-        $req = $this->postJson('/api/item-requests', ['lines' => [['deskripsi_barang' => 'kabel', 'qty' => 4, 'satuan' => 'GULUNG']]])->json('data');
+        $req = $this->postJson('/api/item-requests', ['needed_date' => '2026-12-31', 'lines' => [['deskripsi_barang' => 'kabel', 'qty' => 4, 'satuan' => 'GULUNG']]])->json('data');
         $this->actingAsRole('admin_gudang');
         $l = $this->postJson("/api/item-requests/{$req['id']}/process", ['lines' => [$req['lines'][0]['id'] => ['item_id' => $this->cable->id]]])->assertOk()->json('data.lines.0');
         $this->assertEquals([4, 'MTR', 'GULUNG', null, true], [$l['qty'], $l['satuan'], $l['requested_unit'], $l['unit_ratio'], $l['uom_unmapped']]);

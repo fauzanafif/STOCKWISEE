@@ -65,7 +65,7 @@ class ManufacturingExcelTest extends TestCase
                 ['serial_no_raw' => 'SIG-59', 'process' => 'CRA(1) - PEMBUATAN RANGKA', 'npbg_no' => 'na/25/vii/251'],
             ],
         ])->assertCreated()->assertJsonPath('data.status', 'ON_GOING')->assertJsonPath('data.location', 'SIG')->json('data');
-        $this->assertMatchesRegularExpression('#^MA/25/VII/\d{3}$#', $mo['number']);
+        $this->assertMatchesRegularExpression('#^MA/VII/25/\d{3}$#', $mo['number']);
 
         $subs = $this->getJson("/api/manufacturing-orders/{$mo['id']}")->assertOk()->json('data.subs');
         $this->assertSame(['SUB-01', 'SUB-01'], array_column($subs, 'sub_no'));
@@ -102,7 +102,7 @@ class ManufacturingExcelTest extends TestCase
         $this->getJson('/api/manufacturing-lines?kind=JASA')->assertJsonPath('meta.total', 1)
             ->assertJsonPath('data.0.item_no', 1)
             ->assertJsonPath('data.0.status', 'REQUESTED')
-            ->assertJsonPath('data.0.helper_file_name', fn ($f) => (bool) preg_match('#^MJ\.\d{2}\.[IVX]+\.\d{3}_SUB-01_1$#', $f));
+            ->assertJsonPath('data.0.helper_file_name', fn ($f) => (bool) preg_match('#^MJ\.[IVX]+\.\d{2}\.\d{3}_SUB-01_1$#', $f));
         $this->getJson('/api/manufacturing-lines?kind=ASSEMBLY&search=SIG-58')->assertJsonPath('meta.total', 2);
 
         // every change is editable per Excel column; status recomputed
@@ -132,7 +132,7 @@ class ManufacturingExcelTest extends TestCase
         $this->getJson('/api/tracking/documents?type=ri')->assertOk()->assertJsonPath('data.0.number', 'RI/NV/25/VIII/019');
 
         $this->getJson('/api/manufacturing-lines?kind=ASSEMBLY')->assertOk()
-            ->assertJsonPath('meta.next_number', fn ($n) => (bool) preg_match('#^MA/\d{2}/[IVX]+/001$#', $n));
+            ->assertJsonPath('meta.next_number', fn ($n) => (bool) preg_match('#^MA/[IVX]+/\d{2}/001$#', $n));
         $this->postJson('/api/manufacturing-orders', ['kind' => 'ASSEMBLY', 'date' => '2025-07-25', 'product_name' => 'CRADLE VGL',
             'lines' => [['serial_no_raw' => 'SIG-008', 'process' => 'CRA(1)'], ['serial_no_raw' => 'SIG-009', 'process' => 'CRA(1)']]])->assertCreated();
         $this->postJson('/api/manufacturing-orders', ['kind' => 'ASSEMBLY', 'date' => '2025-07-20', 'product_name' => 'CRADLE VGL',
@@ -183,7 +183,7 @@ class ManufacturingExcelTest extends TestCase
         $mjRow = $this->getJson('/api/manufacturing-lines?kind=JASA')->json('data.0');
         $this->assertNotNull($mjRow['item_code'], 'Hasil Produk linked to the Accurate item');
         $this->assertSame('CV. NURUL JAYA TEHNIK', $mjRow['location']);
-        $this->assertSame('MA/25/VII/002', app(\App\Services\DocumentNumberService::class)->nextShort('MA', \Illuminate\Support\Carbon::parse('2025-07-30')),
+        $this->assertSame('MA/VII/25/002', app(\App\Services\DocumentNumberService::class)->nextShort('MA', \Illuminate\Support\Carbon::parse('2025-07-30')),
             'numbering continues after the imported numbers');
 
         // input choices: the sheet's used values + the database (Accurate item, vendor)

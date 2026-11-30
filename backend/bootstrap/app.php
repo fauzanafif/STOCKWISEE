@@ -1,6 +1,8 @@
 <?php
 
+use App\Http\Middleware\BlockPublicTunnel;
 use App\Http\Middleware\CheckPermission;
+use App\Http\Middleware\LogUserActivity;
 use Illuminate\Auth\AuthenticationException;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
@@ -22,24 +24,21 @@ return Application::configure(basePath: dirname(__DIR__))
         // whose last entry Cloudflare's edge sets) and scheme. Any other client
         // — LAN PCs hitting :8001 directly — has its forwarded headers ignored,
         // so a forged X-Forwarded-For can't dodge the per-IP login limits.
-        $middleware->trustProxies(
-            at: ['127.0.0.1', '::1'],
-            headers: Request::HEADER_X_FORWARDED_FOR | Request::HEADER_X_FORWARDED_PROTO,
-        );
+        // Which proxies are trusted: STOCKWISE_TRUSTED_PROXIES (default loopback), read per request by
+        // App\Http\Middleware\TrustProxies — on Google Cloud the load balancer's ranges go there.
+        $middleware->trustProxies(headers: Request::HEADER_X_FORWARDED_FOR | Request::HEADER_X_FORWARDED_PROTO);
+        $middleware->replace(\Illuminate\Http\Middleware\TrustProxies::class, \App\Http\Middleware\TrustProxies::class);
 
         // Office network only while storage/framework/public-access-off exists (stockwise:public on|off)
-        $middleware->prepend(\App\Http\Middleware\BlockPublicTunnel::class);
+        $middleware->prepend(BlockPublicTunnel::class);
 
         // User Log: every change a signed-in user sends (create / edit / delete / actions), with its outcome
-        $middleware->appendToGroup('api', \App\Http\Middleware\LogUserActivity::class);
+        $middleware->appendToGroup('api', LogUserActivity::class);
 
         $middleware->alias([
             'permission' => CheckPermission::class,
-            // Sync Agent token check (App\Console\Commands\Accurate\AgentTokenCommand) —
-            // distinct from human RBAC's `permission:` alias above.
+            // Sanctum token abilities (distinct from human RBAC's `permission:` alias above).
             'abilities' => CheckAbilities::class,
-            // Rejects ['*'] tokens (human logins) that `abilities:` alone would let through.
-            'agent.token' => \App\Http\Middleware\EnsureAgentToken::class,
         ]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {

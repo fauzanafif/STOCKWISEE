@@ -3,22 +3,33 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Models\DisassemblyOrder;
+use App\Models\MrpProduction;
 use App\Models\Ppb;
+use App\Models\PriceListDraft;
+use App\Models\SalesOrder;
+use App\Models\StockAdjustmentDoc;
 use App\Models\PurchaseOrder;
 use App\Models\User;
+use App\Services\Disassembly\DisassemblyService;
+use App\Services\Mrp\ProductionService;
 use App\Services\PpbApprovalService;
 use App\Services\PurchaseOrderService;
+use App\Services\SalesOrderService;
+use App\Support\SchemaCache;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 
 /**
  * The Approval page's purchasing part: STOCKWISE PPBs waiting for this user's step (Manager / Direktur)
- * and STOCKWISE POs waiting for the Direktur. Accurate's PPBs keep their own list (PPB page).
+ * and STOCKWISE POs and Draft Purchase Informations waiting for the Direktur. Accurate's PPBs keep their own list (PPB page).
  */
 class PurchasingApprovalController extends Controller
 {
-    public const PERMISSIONS = ['ppb.approve_manager', 'ppb.approve_director', 'po.approve_director', 'npbg.approve_manager', 'npbg.approve_director'];
+    public const PERMISSIONS = ['ppb.approve_manager', 'ppb.approve_director', 'po.approve_director', 'npbg.approve_manager', 'npbg.approve_director', 'adjustment.approve',
+        'mrp.approve_manager', 'mrp.approve_director', 'disassembly.approve_manager', 'disassembly.approve_director',
+        'so.approve_manager', 'so.approve_director'];
 
     /** GET /api/approvals/purchasing */
     public function index(Request $request): JsonResponse
@@ -26,7 +37,7 @@ class PurchasingApprovalController extends Controller
         return response()->json(['data' => self::waiting($request->user())]);
     }
 
-    /** @return array{ppb: list<array>, po: list<array>, total: int} */
+    /** @return array{ppb: list<array>, po: list<array>, npbg: list<array>, pi: list<array>, adj: list<array>, mfg: list<array>, so: list<array>, total: int} */
     public static function waiting(User $user): array
     {
         $ppb = [];
@@ -73,6 +84,71 @@ class PurchasingApprovalController extends Controller
             }
         }
 
-        return ['ppb' => $ppb, 'po' => $po, 'npbg' => $npbg, 'total' => count($ppb) + count($po) + count($npbg)];
+        // a Draft Purchase Information Purchasing sent: the Direktur picks a vendor per item, then approves
+        $pi = [];
+        if ($user->hasPermission(PurchaseOrderService::DIRECTOR) && SchemaCache::hasColumn('price_list_drafts', 'submitted_at')) {
+            $drafts = PriceListDraft::with('submitter:id,name')->where('status', PriceListDraft::WAITING)->orderBy('submitted_at')->orderBy('id')->get();
+            $count = fn (string $table) => DB::table($table)->whereIn('price_list_draft_id', $drafts->pluck('id'))->groupBy('price_list_draft_id')
+                ->selectRaw('price_list_draft_id, COUNT(*) as n')->pluck('n', 'price_list_draft_id');
+            [$items, $vendors] = [$count('price_list_draft_items'), $count('price_list_draft_vendors')];
+            foreach ($drafts as $d) {
+                $pi[] = ['id' => $d->id, 'number' => $d->number, 'submitted_by' => $d->submitter?->name, 'submitted_at' => $d->submitted_at?->toIso8601String(),
+                    'items_count' => (int) ($items[$d->id] ?? 0), 'vendors_count' => (int) ($vendors[$d->id] ?? 0), 'note' => $d->note,
+                    'items' => DB::table('price_list_draft_items as l')->join('items as i', 'i.id', '=', 'l.item_id')->where('l.price_list_draft_id', $d->id)
+                        ->orderBy('l.id')->limit(3)->pluck('i.description')];
+            }
+        }
+
+        // a Stock Adjustment submitted by somebody else (nobody approves their own)
+        $adj = [];
+        if ($user->hasPermission('adjustment.approve') && StockAdjustmentDoc::ready()) {
+            $docs = StockAdjustmentDoc::with('warehouse:id,code,name', 'creator:id,name')->withCount(['lines', 'lines as differ_count' => fn ($q) => $q->whereRaw('ABS(difference) >= 0.005')])
+                ->where('status', StockAdjustmentDoc::SUBMITTED)->where('created_by', '!=', $user->id)->orderBy('submitted_at')->orderBy('id')->get();
+            foreach ($docs as $d) {
+                $adj[] = ['id' => $d->id, 'number' => $d->number, 'warehouse' => $d->warehouse?->code, 'reason' => StockAdjustmentDoc::REASONS[$d->reason] ?? $d->reason,
+                    'created_by' => $d->creator?->name, 'submitted_at' => $d->submitted_at?->toIso8601String(), 'lines' => (int) $d->lines_count, 'differ' => (int) $d->differ_count];
+            }
+        }
+
+        // Manufacturing / Disassembly Orders: Manager → Direktur, before anything starts
+        $mfg = [];
+        foreach (['MO' => [MrpProduction::class, ProductionService::class], 'DSA' => [DisassemblyOrder::class, DisassemblyService::class]] as $type => [$model, $service]) {
+            $module = $service::approvalModule();
+            if (! $service::approvalReady() || ! ($user->hasPermission("{$module}.approve_manager") || $user->hasPermission("{$module}.approve_director"))) {
+                continue;
+            }
+            foreach ($model::with('responsible:id,name', 'components')->where('status', 'WAITING')->orderBy('submitted_at')->orderBy('id')->get() as $o) {
+                if (! $service::canDecide($user, $o)) {
+                    continue;
+                }
+                $mfg[] = ['type' => $type, 'id' => $o->id, 'number' => $o->number, 'product' => $o->product_name, 'qty' => (float) $o->planned_qty, 'unit' => $o->base_unit,
+                    'step' => $o->approval_stage, 'bom' => $o->bom_code, 'responsible' => $o->responsible?->name, 'urgent' => $o->priority === 'URGENT',
+                    'submitted_at' => $o->submitted_at?->toIso8601String(), 'items' => $o->components->take(3)->pluck('description')->values()];
+            }
+        }
+
+        // Sales Orders: Manager → Direktur
+        $so = [];
+        if (SalesOrder::ready() && ($user->hasPermission('so.approve_manager') || $user->hasPermission('so.approve_director'))) {
+            foreach (SalesOrder::with('responsible:id,name', 'lines')->where('status', 'WAITING')->orderBy('submitted_at')->orderBy('id')->get() as $o) {
+                if (SalesOrderService::canDecide($user, $o)) {
+                    $so[] = ['id' => $o->id, 'number' => $o->number, 'customer' => $o->customer_name, 'total' => (float) $o->total, 'step' => $o->approval_stage, 'lines' => $o->lines->count(),
+                        'responsible' => $o->responsible?->name, 'submitted_at' => $o->submitted_at?->toIso8601String(), 'items' => $o->lines->take(3)->pluck('description')->values()];
+                }
+            }
+        }
+
+        // Sales Quotations: the Direktur approves the selling prices and terms
+        $sq = [];
+        if (\App\Models\SalesQuotation::ready() && $user->hasPermission('sq.approve')) {
+            foreach (\App\Models\SalesQuotation::with('responsible:id,name', 'lines')->where('status', 'WAITING')->orderBy('submitted_at')->orderBy('id')->get() as $q) {
+                $sq[] = ['id' => $q->id, 'number' => $q->label(), 'customer' => $q->customer_name, 'total' => (float) $q->total, 'revision' => (int) $q->revision, 'lines' => $q->lines->count(),
+                    'responsible' => $q->responsible?->name, 'submitted_at' => $q->submitted_at?->toIso8601String(), 'valid_until' => $q->valid_until?->toDateString(),
+                    'items' => $q->lines->take(3)->pluck('description')->values()];
+            }
+        }
+
+        return ['ppb' => $ppb, 'po' => $po, 'npbg' => $npbg, 'pi' => $pi, 'adj' => $adj, 'mfg' => $mfg, 'so' => $so, 'sq' => $sq,
+            'total' => count($ppb) + count($po) + count($npbg) + count($pi) + count($adj) + count($mfg) + count($so) + count($sq)];
     }
 }

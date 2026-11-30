@@ -1,9 +1,9 @@
 import { useRef, useState, useCallback } from 'react'
 import { QrScanner } from '@/components/itemRequests/QrScanner'
 import { Link } from 'react-router-dom'
-import { Camera, CheckCircle2, HandHelping, Loader2, PackageCheck, RefreshCw, Undo2, XCircle, ScanLine } from 'lucide-react'
+import { Camera, CheckCircle2, HandHelping, Loader2, PackageCheck, RefreshCw, Truck, Undo2, XCircle, ScanLine } from 'lucide-react'
 import { apiErrorMessage } from '@/lib/api'
-import { STAGE_INFO, isBypass, useDecideRequest, useHandover, type Fulfillment, type ItemRequestStatus, type RequestProxy } from '@/features/itemRequests/api'
+import { STAGE_INFO, isBypass, isSale, useDecideRequest, useHandover, type Fulfillment, type ItemRequestStatus, type RequestOrigin, type RequestProxy } from '@/features/itemRequests/api'
 import { photoToDataUrl } from '@/components/tracking/EvidencePhoto'
 import { SignaturePad } from '@/components/itemRequests/SignaturePad'
 import { Button } from '@/components/ui/button'
@@ -26,6 +26,8 @@ interface Target {
   proxy?: RequestProxy | null
   can_fulfill?: boolean
   approve_as?: 'MANAGER' | 'DIREKTUR' | 'GUDANG' | null
+  /** a Sales Order's goods are shipped to its customer */
+  origin?: RequestOrigin | null
   /** the NPBG waiting for its serah terima (detail and Approval page): its quantities are fixed in the dialog */
   fulfillments?: Pick<Fulfillment, 'id' | 'seq' | 'status' | 'no_npbg' | 'lines'>[]
 }
@@ -83,7 +85,7 @@ export function HandoverQty({ f, stock, images }: {
           <tr>
             <th className="px-4 py-2 font-medium">Item</th>
             {stock && <th className="px-3 py-2 text-right font-medium" title="Product Master stock, reduced when handover finishes">Stock</th>}
-            <th className="px-4 py-2 text-right font-medium">Handed Over</th>
+            <th className="px-4 py-2 text-right font-medium">Qty</th>
             {images && <th className="px-4 py-2 text-right font-medium">Image</th>}
           </tr>
         </thead>
@@ -152,7 +154,7 @@ export function ApprovalActions({ req, onDone, onPrepare, handover }: {
     return (
       <>
         <div className="flex flex-col gap-1 sm:items-end">
-          <Button className="w-full sm:w-auto" disabled={!!draftError} onClick={() => setHanding(true)}><HandHelping className="size-4" /> Handover</Button>
+          <Button className="w-full sm:w-auto" disabled={!!draftError} onClick={() => setHanding(true)}>{isSale(req) ? <><Truck className="size-4" /> Ship</> : <><HandHelping className="size-4" /> Handover</>}</Button>
           {draftError && <span className="text-xs text-destructive">{draftError}</span>}
         </div>
         {/* mounted only while open: every serah terima starts empty */}
@@ -239,13 +241,16 @@ export function HandoverDialog({ open, onClose, req, onDone, fulfillment, handed
   const file = useRef<HTMLInputElement>(null)
   const [photo, setPhoto] = useState<string | null>(null)
   const [reading, setReading] = useState(false)
+  // a Sales Order is shipped: who takes the goods along (driver, courier, the customer) and how
+  const sale = isSale(req)
+  const [vehicle, setVehicle] = useState('')
   // the requester receives it unless another name is typed
-  const [receiver, setReceiver] = useState(req.requester_name ?? '')
+  const [receiver, setReceiver] = useState(sale ? '' : req.requester_name ?? '')
   const [editingReceiver, setEditingReceiver] = useState(!req.requester_name)
   const [signature, setSignature] = useState<string | null>(null)
   const [err, setErr] = useState<string | null>(null)
   // the requester named a representative: they pick up with the requester's one-time code (scanned)
-  const [byProxy, setByProxy] = useState(!!req.proxy)
+  const [byProxy, setByProxy] = useState(!!req.proxy && !isSale(req))
   const [code, setCode] = useState('')
   const [scanning, setScanning] = useState(false)
   const scanned = useCallback((text: string) => { setCode(text); setScanning(false) }, [])
@@ -268,11 +273,11 @@ export function HandoverDialog({ open, onClose, req, onDone, fulfillment, handed
     setErr(null)
     const short = snLines.find((l) => (serials[l.id] ?? []).length !== qtyOf[l.id])
     if (short) return invalidTo(setErr, `Select ${qtyOf[short.id]} serial number(s) for ${short.deskripsi ?? short.kode_barang}.`)
-    if (!photo) return invalidTo(setErr, 'Take the handover proof photo first.')
+    if (!photo) return invalidTo(setErr, sale ? 'Take the photo of the goods first.' : 'Take the handover proof photo first.')
     if (byProxy && digits.length !== 6) return invalidTo(setErr, 'Scan the representative QR or type the code (6 digits).')
-    if (!byProxy && !receiver.trim()) return invalidTo(setErr, 'Fill in the recipient name.')
-    if (!signature) return invalidTo(setErr, 'Ask the recipient to sign.')
-    handover.mutate({ photo, signature, received_by: byProxy ? (req.proxy?.name ?? 'Wakil') : receiver.trim(), proxy_code: byProxy ? digits : undefined,
+    if (!byProxy && !receiver.trim()) return invalidTo(setErr, sale ? 'Fill in who takes the goods.' : 'Fill in the recipient name.')
+    if (!signature) return invalidTo(setErr, sale ? 'Ask who takes the goods to sign.' : 'Ask the recipient to sign.')
+    handover.mutate({ photo, signature, received_by: byProxy ? (req.proxy?.name ?? 'Wakil') : receiver.trim(), note: sale && vehicle.trim() ? `Vehicle / tracking no.: ${vehicle.trim()}` : undefined, proxy_code: byProxy ? digits : undefined,
       handed: fulfillment ? qtyOf : undefined, drop: drop?.length ? drop : undefined, reasons: reasons && Object.keys(reasons).length ? reasons : undefined,
       serials: snLines.length ? Object.fromEntries(snLines.map((l) => [l.id, serials[l.id] ?? []])) : undefined }, {
       onSuccess: () => { onClose(); onDone?.() },
@@ -282,15 +287,21 @@ export function HandoverDialog({ open, onClose, req, onDone, fulfillment, handed
 
   let n = 0
   return (
-    <Modal open={open} onClose={onClose} title="Handover" description={fulfillment ? `${req.number} · Delivery Order ${fulfillment.no_npbg ?? ''}${fulfillment.seq > 1 ? ` (#${fulfillment.seq})` : ''} · ${fulfillment.lines.filter((l) => (qtyOf[l.id] ?? 0) > 0).length} items as in the table` : req.number} className="max-w-lg"
+    <Modal open={open} onClose={onClose} title={sale ? 'Ship to customer' : 'Handover'} description={fulfillment ? `${req.number} · Delivery Order ${fulfillment.no_npbg ?? ''}${fulfillment.seq > 1 ? ` (#${fulfillment.seq})` : ''} · ${fulfillment.lines.filter((l) => (qtyOf[l.id] ?? 0) > 0).length} items as in the table` : req.number} className="max-w-lg"
       footer={
         <Button className="w-full" size="lg" onClick={submit} disabled={handover.isPending || !ready}>
           {handover.isPending ? <Loader2 className="size-4 animate-spin" /> : <CheckCircle2 className="size-4" />}
-          {handover.isPending ? 'Saving…' : 'Done'}
+          {handover.isPending ? 'Saving…' : sale ? 'Shipped' : 'Done'}
         </Button>
       }>
       <div className="space-y-5">
-        {req.proxy && (
+        {sale && (
+          <div className="rounded-lg border border-orange-200 bg-orange-50/60 px-3 py-2 text-sm dark:border-orange-900 dark:bg-orange-950/20">
+            <div className="font-medium">{req.origin?.customer} <span className="font-normal text-muted-foreground">· {req.origin?.number}</span></div>
+            <div className="text-xs text-muted-foreground">{req.origin?.address || 'No delivery address on the Sales Order'}</div>
+          </div>
+        )}
+        {req.proxy && !sale && (
           // the requester named a representative: who comes, and their code checked here
           <section className="space-y-2">
             <StepTitle n={++n} done={!byProxy || digits.length === 6}>Who is collecting?</StepTitle>
@@ -331,7 +342,7 @@ export function HandoverDialog({ open, onClose, req, onDone, fulfillment, handed
           <input ref={file} type="file" accept="image/*" capture="environment" className="hidden" onChange={(e) => { pick(e.target.files?.[0]); e.target.value = '' }} />
           {photo ? (
             <div className="relative overflow-hidden rounded-lg border">
-              <img src={photo} alt="Handover proof" className="max-h-64 w-full bg-muted object-contain" />
+              <img src={photo} alt={sale ? 'Goods shipped' : 'Handover proof'} className="max-h-64 w-full bg-muted object-contain" />
               <Button type="button" size="sm" variant="outline" className="absolute right-2 top-2 bg-card/90" onClick={() => file.current?.click()}><RefreshCw className="size-4" /> Change</Button>
             </div>
           ) : (
@@ -343,10 +354,18 @@ export function HandoverDialog({ open, onClose, req, onDone, fulfillment, handed
           )}
         </section>
 
+        {sale && (
+          <section className="space-y-2">
+            <StepTitle n={++n} done={receiver.trim() !== ''}>Who takes the goods?</StepTitle>
+            <Input value={receiver} maxLength={150} onChange={(e) => setReceiver(e.target.value)} placeholder="Driver / courier / the customer" aria-label="Taken by" />
+            <Input value={vehicle} maxLength={100} onChange={(e) => setVehicle(e.target.value)} placeholder="Vehicle or tracking no. (optional)" aria-label="Vehicle or tracking no." />
+          </section>
+        )}
+
         <section className="space-y-2">
-          <StepTitle n={++n} done={!!signature}>Recipient signature</StepTitle>
+          <StepTitle n={++n} done={!!signature}>{sale ? 'Signature of who takes the goods' : 'Recipient signature'}</StepTitle>
           {open && <SignaturePad onChange={setSignature} />}
-          {byProxy ? (
+          {sale ? null : byProxy ? (
             <p className="text-center text-xs text-muted-foreground">Recipient: <span className="font-medium text-foreground">{req.proxy?.name}</span> (representative {req.requester_name})</p>
           ) : editingReceiver ? (
             <Input value={receiver} maxLength={150} autoFocus={!req.requester_name} onChange={(e) => setReceiver(e.target.value)} placeholder="Recipient name" aria-label="Recipient name" />

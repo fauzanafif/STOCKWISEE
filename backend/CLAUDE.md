@@ -11,10 +11,14 @@ REST API for the STOCKWISE Inventory Intelligence System (PT Surya Inti Gas).
 
 ## Stack
 
-Laravel 13 · PHP 8.4 · MySQL 8 · Sanctum (token auth) · PHPUnit.
-Local DB: Laragon MySQL, `root` / no password, db `stockwise`. Tests run on SQLite in-memory
-(fast); `composer test:mysql` runs the suite against MySQL `stockwise_test` for parity.
-Migrations must stay portable — avoid raw MySQL-only SQL.
+Laravel 13 · PHP 8.4 · PostgreSQL 18 · Sanctum (token auth) · PHPUnit.
+DB: PostgreSQL `stockwise` (ICU collation) — see `../docs/postgresql-setup.md`. The old MySQL `stockwise`
+is kept as the rollback (`stockwise:pgsql-copy` / `stockwise:pgsql-verify` move and check the data).
+Tests run on PostgreSQL `stockwise_test` (phpunit.xml; override DB_PORT/DB_PASSWORD from the env);
+`composer test:mysql` still runs them on MySQL `stockwise_test`.
+Migrations and queries must stay portable: no backticks, `"strings"`, IFNULL, DATE_FORMAT, SUM/MAX of a
+boolean, FOR UPDATE with an aggregate, unquoted upper-case Accurate columns. `like` is case-insensitive on
+PostgreSQL through `App\Support\Database\CaseInsensitivePostgresGrammar` (also NULLS FIRST/LAST as on MySQL).
 
 ## Commands
 

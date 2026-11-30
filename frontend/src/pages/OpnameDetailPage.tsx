@@ -1,3 +1,4 @@
+import { matchesWords } from '@/lib/search'
 import { useMemo, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import { AlertTriangle, Check, CheckCircle2, Info, Loader2, Printer, Search } from 'lucide-react'
@@ -313,8 +314,7 @@ export function OpnameDetailPage() {
       if (filter === 'counted' && l.count_status !== 'COUNTED') return false
       if (filter === 'diff' && !hasDiff(l)) return false
       if (filter === 'recount' && l.review_status !== 'RECOUNT') return false
-      if (!s) return true
-      return (l.item_code ?? '').toLowerCase().includes(s) || (l.description ?? '').toLowerCase().includes(s)
+      return matchesWords(`${l.item_code ?? ''} ${l.description ?? ''}`, s)
     })
   }, [allItems, search, filter])
   // shown in growing chunks while scrolling (all lines are already loaded)

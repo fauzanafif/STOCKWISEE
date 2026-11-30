@@ -2,10 +2,13 @@ import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Camera, CheckCircle2, ChevronDown, FileText, Loader2, Printer, Search, Upload, X } from 'lucide-react'
 import { filledSerials, RiSerialEntry, RiSerialExcelButtons, serialProblem } from '@/components/RiSerialEntry'
 import { photoToDataUrl } from '@/components/tracking/EvidencePhoto'
-import { downloadRiSerialTemplate, importRiSerials, RI_SOURCE, useCreateRi, useCreateRiFromPo, useRiPoOrders, useRiUsedReturnLines, riJenis, type Ri, type RiCreatePayload, type RiFromPoPayload, type RiPoOrder, type RiSource, type RiUsedReturnLine } from '@/features/ri/api'
+import { downloadRiSerialTemplate, importRiSerials, RI_NEW_SOURCES, RI_SOURCE, useCreateRi, useCreateRiFromPo, useRiMoLeftovers, useRiPoOrders, useRiUsedReturnLines, useTypedConversion, riJenis, type Ri, type RiCreatePayload, type RiFromPoPayload, type RiMoLeftover, type RiPoOrder, type RiSource, type RiUsedReturnLine } from '@/features/ri/api'
 import { cn } from '@/lib/utils'
 import { useItemLookup, type ItemLookupResult } from '@/features/inventory/api'
 import { saveOnce } from '@/lib/duplicate'
+import { newClientKey } from '@/features/mrp/api'
+import { usePrices } from '@/auth/prices'
+import { EMPTY_COUNT, ReceiptCount, countPayload, countProblem, countTotals, isCounted, type Count } from '@/components/ReceiptCount'
 import { Modal } from '@/components/ui/modal'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -70,6 +73,8 @@ export function RiFormModal({ open, onClose }: Props) {
   const [kuantitas, setKuantitas] = useState<number | ''>('')
   const [satuan, setSatuan] = useState('')
   const [hargaSatuan, setHargaSatuan] = useState<number | ''>('')
+  // the warehouse receives goods, it does not price them
+  const { purchase } = usePrices()
   const [noSeri, setNoSeri] = useState<string[]>([])
   // a manual Receipt: does this item have serial numbers? (not every item does)
   const [manualHasSn, setManualHasSn] = useState(false)
@@ -87,6 +92,10 @@ export function RiFormModal({ open, onClose }: Props) {
   // "From PO": the picked PO, per line how much arrived and its serial numbers, and the documents
   const [poOrder, setPoOrder] = useState<RiPoOrder | null>(null)
   const [poQty, setPoQty] = useState<Record<number, string>>({})
+  // what was counted in the item's own unit (KG of PCS), per line; of the manual receipt; and the form's own key
+  const [poCounts, setPoCounts] = useState<Record<number, Count>>({})
+  const [manualCount, setManualCount] = useState<Count>(EMPTY_COUNT)
+  const [clientKey, setClientKey] = useState(newClientKey)
   const [poSeri, setPoSeri] = useState<Record<number, string[]>>({})
   // per PO line: "Has SN" ticked (default: the items Master Barang tracks by serial number)
   const [poHasSn, setPoHasSn] = useState<Record<number, boolean>>({})
@@ -104,6 +113,15 @@ export function RiFormModal({ open, onClose }: Props) {
   const [usedLine, setUsedLine] = useState<RiUsedReturnLine | null>(null)
   const [usedSearch, setUsedSearch] = useState('')
   const usedLines = useRiUsedReturnLines(usedSearch, open && source === 'BEKAS' && !usedLine)
+  // leftover material of an MO coming back: counted as it really is (the MO's figure is an estimate)
+  const [moLine, setMoLine] = useState<RiMoLeftover | null>(null)
+  const [moSearch, setMoSearch] = useState('')
+  const moLines = useRiMoLeftovers(moSearch, open && source === 'MO' && !moLine)
+  // a manual receipt in another unit than the item's own: fixed, or counted
+  const typed = useTypedConversion(kodeBarang.trim(), satuan.trim(), open && source === 'MANUAL')
+  const manualSnQty = isCounted(typed.data?.mode, manualCount) ? countTotals(manualCount, Number(kuantitas)).counted : Number(kuantitas)
+  // a count belongs to the item and unit it was typed for
+  useEffect(() => setManualCount(EMPTY_COUNT), [kodeBarang, satuan])
   // success screen -> print preview (replaces it, never stacked on / inside it)
   const [printing, setPrinting] = useState(false)
 
@@ -116,20 +134,26 @@ export function RiFormModal({ open, onClose }: Props) {
     setKodeBarang(''); setDeskripsiBarang(''); setActiveField(null)
     setKuantitas(''); setSatuan(''); setHargaSatuan(''); setNoSeri([]); setManualHasSn(false); setSerialsOpen(null); setPemeriksa('')
     setTglRi(new Date().toISOString().slice(0, 10)); setKeterangan(''); setErr(null); setCreatedDoc(null); setPrinting(false)
-    setPoSearch(''); setPhotos([]); setSource('PO'); setUsedLine(null); setUsedSearch('')
-    setPoOrder(null); setPoQty({}); setPoSeri({}); setPoHasSn({}); setDocs([]); setPoPhotos({})
+    setPoSearch(''); setPhotos([]); setSource('PO'); setUsedLine(null); setUsedSearch(''); setMoLine(null); setMoSearch(''); setManualCount(EMPTY_COUNT); setClientKey(newClientKey())
+    setPoOrder(null); setPoQty({}); setPoCounts({}); setPoSeri({}); setPoHasSn({}); setDocs([]); setPoPhotos({})
   }, [open])
 
   function pickSource(s: RiSource) {
     if (s === source) return
     setSource(s); setErr(null)
     // what a picked PO line / used goods filled in goes with it
-    setPoOrder(null); setPoQty({}); setPoSeri({}); setPoHasSn({})
-    if (usedLine) {
-      setUsedLine(null)
+    setPoOrder(null); setPoQty({}); setPoCounts({}); setPoSeri({}); setPoHasSn({})
+    if (usedLine || moLine) {
+      setUsedLine(null); setMoLine(null)
       setNoPo(''); setVendor(''); setKodeBarang(''); setDeskripsiBarang(''); setSatuan(''); setHargaSatuan(''); setKuantitas(''); setKeterangan('')
     }
     if (s === 'BEKAS') setDivisi('NV')
+  }
+
+  function pickMoLine(l: RiMoLeftover) {
+    setMoLine(l)
+    setKodeBarang(l.kode_barang ?? ''); setDeskripsiBarang(l.deskripsi ?? ''); setSatuan(l.satuan ?? '')
+    setKuantitas(l.estimate); setKeterangan(`Sisa material ${l.mo_number}`)
   }
 
   function pickUsedLine(l: RiUsedReturnLine) {
@@ -164,7 +188,7 @@ export function RiFormModal({ open, onClose }: Props) {
   }
 
   function pickPoOrder(o: RiPoOrder) {
-    setPoOrder(o); setPoQty({}); setPoSeri({}); setPoHasSn({}); setPoPhotos({}); setDivisi('NA')
+    setPoOrder(o); setPoQty({}); setPoCounts({}); setPoSeri({}); setPoHasSn({}); setPoPhotos({}); setDivisi('NA')
   }
 
   // photos of one PO item (the camera / gallery opened from its row)
@@ -262,18 +286,24 @@ export function RiFormModal({ open, onClose }: Props) {
     }
   }
 
+  const countOf = (l: RiPoOrder['lines'][number]) => poCounts[l.id] ?? EMPTY_COUNT
+  // one serial number per unit in stock: the count, when the line is counted
+  const snQty = (l: RiPoOrder['lines'][number]) => (isCounted(l.mode, countOf(l)) ? countTotals(countOf(l), typedQty(l.id)).counted : typedQty(l.id))
+
   function submitFromPo() {
     if (!poOrder) return invalidTo(setErr, 'Find and select the PO first, or change the source to Manual.')
     const lines = poOrder.lines.flatMap((l) => {
       const n = typedQty(l.id)
-      return poQty[l.id] && n > 0 ? [{ purchase_order_item_id: l.id, qty: n, serials: hasSn(l) ? filledSerials(poSeri[l.id]) : [], photos: poPhotos[l.id] ?? [] }] : []
+      return poQty[l.id] && n > 0 ? [{ purchase_order_item_id: l.id, qty: n, ...countPayload(l.mode, countOf(l), n), serials: hasSn(l) ? filledSerials(poSeri[l.id]) : [], photos: poPhotos[l.id] ?? [] }] : []
     })
+    for (const l of poOrder.lines) {
+      const problem = typedQty(l.id) > 0 ? countProblem(l.mode, countOf(l), typedQty(l.id), l.satuan, l.stock_unit ?? l.base_unit) : null
+      if (problem) return invalidTo(setErr, `${l.deskripsi}: ${problem}.`)
+    }
     if (Object.values(poQty).some((v) => v.trim() !== '' && !(Number(v.replace(',', '.')) >= 0))) return invalidTo(setErr, 'The received quantity must be a number.')
     if (lines.length === 0) return invalidTo(setErr, 'Fill in the received quantity for at least one item.')
-    const noRatio = poOrder.lines.find((l) => typedQty(l.id) > 0 && l.unit_problem)
-    if (noRatio) return invalidTo(setErr, `${noRatio.deskripsi}: ${noRatio.unit_problem} Set it in UOM, Per item tab.`)
     for (const l of poOrder.lines) {
-      const problem = typedQty(l.id) > 0 && hasSn(l) ? serialProblem(poSeri[l.id], typedQty(l.id), true) : null
+      const problem = typedQty(l.id) > 0 && hasSn(l) ? serialProblem(poSeri[l.id], snQty(l), true) : null
       if (problem) { setSerialsOpen(l.id); return invalidTo(setErr, `${l.deskripsi}: ${problem}.`) }
     }
     // the proof is per item
@@ -281,7 +311,7 @@ export function RiFormModal({ open, onClose }: Props) {
     if (noPhoto) return invalidTo(setErr, `Upload a proof photo for ${poOrder.lines.find((l) => l.id === noPhoto.purchase_order_item_id)?.deskripsi ?? 'items received'}.`)
     const payload: RiFromPoPayload = {
       purchase_order_id: poOrder.id, divisi, no_surat_jalan: noSuratJalan.trim() || null, pemeriksa: pemeriksa.trim() || null,
-      tgl_ri: tglRi || null, keterangan: keterangan.trim() || null, lines, documents: docs,
+      tgl_ri: tglRi || null, keterangan: keterangan.trim() || null, lines, documents: docs, client_key: clientKey,
     }
     // never the same delivery twice (two admins, one delivery): the server asks first
     saveOnce(createFromPo.mutate, payload, setCreatedDoc, setErr)
@@ -294,11 +324,17 @@ export function RiFormModal({ open, onClose }: Props) {
       invalidTo(setErr, 'Select the used item returned.')
       return
     }
+    if (source === 'MO' && !moLine) {
+      invalidTo(setErr, 'Select the leftover material of an MO.')
+      return
+    }
     if (!deskripsiBarang.trim() || !kuantitas) {
       invalidTo(setErr, 'Item Description and Quantity are required.')
       return
     }
-    const serialIssue = manualHasSn ? serialProblem(noSeri, Number(kuantitas), true) : null
+    const countIssue = source === 'MANUAL' ? countProblem(typed.data?.mode, manualCount, Number(kuantitas), satuan, typed.data?.stock_unit ?? null) : null
+    if (countIssue) return invalidTo(setErr, `${deskripsiBarang}: ${countIssue}.`)
+    const serialIssue = manualHasSn ? serialProblem(noSeri, manualSnQty, true) : null
     if (serialIssue) {
       invalidTo(setErr, `Serial numbers: ${serialIssue}.`)
       return
@@ -323,7 +359,9 @@ export function RiFormModal({ open, onClose }: Props) {
       keterangan: keterangan.trim() || null,
       sumber: source,
       used_return_row_id: source === 'BEKAS' ? usedLine?.id ?? null : null,
-      photos,
+      mrp_leftover_id: source === 'MO' ? moLine?.id ?? null : null,
+      photos, client_key: clientKey,
+      ...(source === 'MANUAL' ? countPayload(typed.data?.mode, manualCount, Number(kuantitas)) : {}),
     }
     // never the same document twice (two admins, one request): the server asks first
     saveOnce(create.mutate, payload, setCreatedDoc, setErr)
@@ -372,7 +410,7 @@ export function RiFormModal({ open, onClose }: Props) {
       partial: typed !== '' && n > 0 && n + 0.0001 < l.remaining,
       over: typed !== '' && n > l.remaining + 0.0001,
       serialCount: filledSerials(poSeri[l.id]).length,
-      serialIssue: typed !== '' && n > 0 && hasSn(l) ? serialProblem(poSeri[l.id], n, true) : null,
+      serialIssue: typed !== '' && n > 0 && hasSn(l) ? serialProblem(poSeri[l.id], snQty(l), true) : null,
       needsPhoto: typed !== '' && n > 0 && !(poPhotos[l.id]?.length),
     }
   }
@@ -385,8 +423,8 @@ export function RiFormModal({ open, onClose }: Props) {
             value={s.typed} placeholder="0" onChange={(e) => setPoQty((q) => ({ ...q, [l.id]: e.target.value }))} />
           <span className="text-xs text-muted-foreground">{l.satuan ?? ''}</span>
         </div>
-        {s.n > 0 && l.base_unit && l.unit_ratio !== 1 && <div className="text-[11px] font-medium tabular-nums text-primary">= {fmtQty(Math.round(s.n * l.unit_ratio * 100) / 100)} {l.base_unit} in stock</div>}
-        {l.unit_problem && <div className="max-w-[16rem] text-[11px] text-red-600">{l.unit_problem}</div>}
+        <ReceiptCount conv={l} unit={l.satuan} typedQty={s.n > 0 ? s.n : 0} value={countOf(l)} onChange={(c) => setPoCounts((m) => ({ ...m, [l.id]: c }))}
+          onQty={(q) => setPoQty((m) => ({ ...m, [l.id]: q }))} label={l.deskripsi} itemId={l.item_id} />
         {s.partial && <div className="text-[11px] text-amber-700">Partial · {fmtQty(Math.round((l.remaining - s.n) * 100) / 100)} still to come</div>}
         {s.over && <div className="text-[11px] text-amber-700">{fmtQty(Math.round((s.n - l.remaining) * 100) / 100)} more than ordered, still goes into stock</div>}
       </div>
@@ -418,7 +456,7 @@ export function RiFormModal({ open, onClose }: Props) {
         onClick={() => setSerialsOpen(serialsOpen === l.id ? null : l.id)}
         className={cn('inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-md border bg-card px-2.5 text-xs font-medium tabular-nums disabled:cursor-not-allowed disabled:opacity-40',
           s.serialIssue ? 'border-amber-400 text-amber-700' : s.serialCount > 0 ? 'border-emerald-300 text-emerald-700' : 'text-muted-foreground hover:text-foreground')}>
-        SN {s.serialCount}{s.n > 0 && Number.isInteger(s.n) ? `/${fmtQty(s.n)}` : ''}
+        SN {s.serialCount}{snQty(l) > 0 && Number.isInteger(snQty(l)) ? `/${fmtQty(snQty(l))}` : ''}
         <ChevronDown className={cn('size-3.5 transition-transform', serialsOpen === l.id && 'rotate-180')} />
       </button>
     )
@@ -449,7 +487,7 @@ export function RiFormModal({ open, onClose }: Props) {
     const s = lineState(l)
     return (
       <div className="rounded-md border bg-muted/30 p-3">
-        <RiSerialEntry qty={s.n} value={poSeri[l.id] ?? []} label={l.deskripsi} onChange={(v) => setPoSeri((m) => ({ ...m, [l.id]: v }))} />
+        <RiSerialEntry qty={snQty(l)} value={poSeri[l.id] ?? []} label={l.deskripsi} onChange={(v) => setPoSeri((m) => ({ ...m, [l.id]: v }))} />
         {s.serialIssue && <p className="mt-2 text-xs text-amber-700">{s.serialIssue}</p>}
       </div>
     )
@@ -476,7 +514,7 @@ export function RiFormModal({ open, onClose }: Props) {
         {/* where the goods come from */}
         <div className="flex flex-wrap items-center gap-3">
           <div className="inline-flex rounded-lg border bg-muted/40 p-1" role="tablist" aria-label="Receipt Source">
-            {(['PO', 'BEKAS', 'MANUAL'] as RiSource[]).map((s) => (
+            {RI_NEW_SOURCES.map((s) => (
               <button key={s} type="button" role="tab" aria-selected={source === s} onClick={() => pickSource(s)}
                 className={cn('rounded-md px-3.5 py-1.5 text-sm font-medium transition-colors', source === s ? 'bg-card text-primary shadow-sm ring-1 ring-border' : 'text-muted-foreground hover:text-foreground')}>
                 {RI_SOURCE[s]}
@@ -484,7 +522,7 @@ export function RiFormModal({ open, onClose }: Props) {
             ))}
           </div>
           <p className="text-xs text-muted-foreground">
-            {source === 'PO' ? 'Goods of a STOCKWISE PO arriving, in part or in full.' : source === 'BEKAS' ? 'A used item coming back from a Delivery Order.' : 'Any item, not tied to a PO.'}
+            {source === 'PO' ? 'Goods of a STOCKWISE PO arriving, in part or in full.' : source === 'BEKAS' ? 'A used item coming back from a Delivery Order.' : source === 'MO' ? 'Leftover material of a Manufacturing Order coming back: count what really came back.' : 'Any item, not tied to a PO.'}
           </p>
         </div>
 
@@ -504,7 +542,7 @@ export function RiFormModal({ open, onClose }: Props) {
                   <div className="min-w-0"><div className="text-xs text-muted-foreground">Vendor</div><div className="truncate">{poOrder.vendor ?? '—'}</div></div>
                   <div><div className="text-xs text-muted-foreground">PO date</div><div>{poOrder.date ? new Date(poOrder.date).toLocaleDateString('en-GB') : '—'}</div></div>
                   <div><div className="text-xs text-muted-foreground">Waiting</div><div className="tabular-nums">{waitingLines.length} item{waitingLines.length === 1 ? '' : 's'}</div></div>
-                  <Button size="sm" variant="ghost" className="ml-auto h-8" onClick={() => { setPoOrder(null); setPoQty({}); setPoSeri({}); setPoHasSn({}); setPoPhotos({}) }}>Change PO</Button>
+                  <Button size="sm" variant="ghost" className="ml-auto h-8" onClick={() => { setPoOrder(null); setPoQty({}); setPoCounts({}); setPoSeri({}); setPoHasSn({}); setPoPhotos({}) }}>Change PO</Button>
                 </div>
 
                 {/* wide screen: one table, nothing to scroll sideways */}
@@ -640,13 +678,49 @@ export function RiFormModal({ open, onClose }: Props) {
           </Section>
         )}
 
+        {/* 1 — the leftover of an MO coming back */}
+        {source === 'MO' && (
+          <Section n={1} title="Leftover material of an MO">
+            {moLine ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/30 px-4 py-3 text-sm">
+                <div className="min-w-0">
+                  <div className="font-medium">{moLine.deskripsi}</div>
+                  <div className="text-xs text-muted-foreground">{[moLine.kode_barang, moLine.mo_number, moLine.mo_product, `estimated ${moLine.estimate} ${moLine.satuan ?? ''}`.trim()].filter(Boolean).join(' · ')}</div>
+                </div>
+                <Button size="sm" variant="ghost" className="h-8" onClick={() => setMoLine(null)}>Change</Button>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <div className="relative">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+                  <Input className="pl-9" value={moSearch} onChange={(e) => setMoSearch(e.target.value)} placeholder="Search MO no., item, product" aria-label="Search MO leftover" />
+                </div>
+                {moLines.data && moLines.data.length === 0 && <p className="rounded-lg border border-dashed px-4 py-6 text-center text-sm text-muted-foreground">No leftover material of an MO in production is waiting to come back.</p>}
+                {(moLines.data?.length ?? 0) > 0 && (
+                  <ul className="max-h-[40vh] divide-y overflow-auto rounded-lg border bg-card text-sm">
+                    {moLines.data!.map((l) => (
+                      <li key={l.id}>
+                        <button type="button" className="flex w-full items-start justify-between gap-3 px-4 py-2.5 text-left hover:bg-primary/5" onClick={() => pickMoLine(l)}>
+                          <span className="min-w-0"><span className="block font-medium">{l.deskripsi}</span>
+                            <span className="block text-xs text-muted-foreground">{[l.kode_barang, l.mo_number, l.mo_product].filter(Boolean).join(' · ')}</span></span>
+                          <span className="shrink-0 text-xs tabular-nums text-muted-foreground">est. {l.estimate} {l.satuan ?? ''}</span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+          </Section>
+        )}
+
         {/* 1 — any item (manual) / the used item's quantity */}
-        {source !== 'PO' && (source === 'MANUAL' || usedLine) && (
+        {source !== 'PO' && (source === 'MANUAL' || usedLine || moLine) && (
           <Section n={source === 'MANUAL' ? 1 : undefined} title={source === 'MANUAL' ? 'Item received' : 'Item details'}
             aside={<RiSerialExcelButtons onExport={exportManualSerials} onImport={importManualSerials} />}>
             <div className="grid gap-3 sm:grid-cols-6">
               <Field label="Item Code" className="relative sm:col-span-2">
-                <Input value={kodeBarang} onChange={(e) => setKodeBarang(e.target.value)} placeholder="e.g. PUI.0019"
+                <Input value={kodeBarang} readOnly={source === 'MO'} title={source === 'MO' ? 'The item of the MO leftover' : undefined} onChange={(e) => setKodeBarang(e.target.value)} placeholder="e.g. PUI.0019"
                   onFocus={() => setActiveField('kode')} onBlur={() => setTimeout(() => setActiveField((f) => (f === 'kode' ? null : f)), 150)} />
                 {activeField === 'kode' && kodeBarang.trim().length >= 2 && <ItemSuggestions items={suggestions} loading={searchingItems} onPick={pickItem} />}
               </Field>
@@ -655,15 +729,19 @@ export function RiFormModal({ open, onClose }: Props) {
                   onFocus={() => setActiveField('deskripsi')} onBlur={() => setTimeout(() => setActiveField((f) => (f === 'deskripsi' ? null : f)), 150)} />
                 {activeField === 'deskripsi' && deskripsiBarang.trim().length >= 2 && <ItemSuggestions items={suggestions} loading={searchingItems} onPick={pickItem} />}
               </Field>
-              <Field label="Quantity *" className="sm:col-span-2">
+              <Field label={source === 'MO' ? 'Quantity that came back *' : 'Quantity *'} className="sm:col-span-2">
                 <Input type="number" min={0} step="0.01" className="tabular-nums" value={kuantitas} onChange={(e) => setKuantitas(e.target.value ? Number(e.target.value) : '')} />
+                {source === 'MO' && moLine && <span className="mt-1 block text-[11px] text-muted-foreground">MO estimate {moLine.estimate} {moLine.satuan ?? ''}: only an estimate, count what really came back</span>}
               </Field>
               <Field label="Unit" className="sm:col-span-2">
                 <Input value={satuan} onChange={(e) => setSatuan(e.target.value)} placeholder="PCS, SET, …" />
               </Field>
-              <Field label="Unit Price" className="sm:col-span-2">
+              {source === 'MANUAL' && typed.data && (
+                <div className="sm:order-last sm:col-span-6"><ReceiptCount conv={typed.data} unit={typed.data.unit} typedQty={Number(kuantitas)} value={manualCount} onChange={setManualCount} onQty={(q) => setKuantitas(q ? Number(q) : '')} label={deskripsiBarang} itemId={typed.data.item_id} /></div>
+              )}
+              {purchase && <Field label="Unit Price" className="sm:col-span-2">
                 <Input type="number" min={0} className="tabular-nums" value={hargaSatuan} onChange={(e) => setHargaSatuan(e.target.value ? Number(e.target.value) : '')} />
-              </Field>
+              </Field>}
             </div>
             <div className="mt-4 space-y-2">
               <label className="flex w-fit cursor-pointer items-center gap-2 text-sm font-medium">
@@ -672,8 +750,8 @@ export function RiFormModal({ open, onClose }: Props) {
               </label>
               {manualHasSn && (
                 <>
-                  <div className="text-sm font-medium">Serial Number <span className="font-normal tabular-nums text-muted-foreground">{filledSerials(noSeri).length}{Number.isInteger(Number(kuantitas)) && Number(kuantitas) > 0 ? ` of ${Number(kuantitas)}` : ''} · one per unit</span></div>
-                  <RiSerialEntry qty={Number(kuantitas)} value={noSeri} onChange={setNoSeri} label="Item" />
+                  <div className="text-sm font-medium">Serial Number <span className="font-normal tabular-nums text-muted-foreground">{filledSerials(noSeri).length}{Number.isInteger(manualSnQty) && manualSnQty > 0 ? ` of ${manualSnQty}` : ''} · one per unit</span></div>
+                  <RiSerialEntry qty={manualSnQty} value={noSeri} onChange={setNoSeri} label="Item" />
                 </>
               )}
             </div>

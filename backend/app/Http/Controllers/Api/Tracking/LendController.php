@@ -29,7 +29,7 @@ class LendController extends Controller
         $query = LendTransaction::query()->with('item:id,code', 'unit:id,code', 'outNpbg:id,no_npbg')
             ->orderByRaw('sheet_no IS NULL')->orderByDesc('sheet_no')->latest('out_date')->latest('id');
         $request->whenFilled('status', fn ($v) => $query->where('status', strtoupper((string) $v)));
-        if ($s = $request->string('search')->trim()->value()) {
+        foreach (\App\Support\LooseSearch::words($request->string('search')->value()) as $s) {
             $query->where(fn ($q) => $q->where('number', 'like', "%{$s}%")->orWhere('borrower_name', 'like', "%{$s}%")->orWhereLoose('description_raw', $s)
                 ->orWhere('requester_name', 'like', "%{$s}%")->orWhere('out_doc_no', 'like', "%{$s}%")->orWhere('return_doc_no', 'like', "%{$s}%")
                 ->orWhere('return_refs', 'like', "%{$s}%")->orWhere('condition_out', 'like', "%{$s}%"));

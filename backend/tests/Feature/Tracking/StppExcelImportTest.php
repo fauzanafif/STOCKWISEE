@@ -57,9 +57,6 @@ class StppExcelImportTest extends TestCase
         $this->assertNull($derived->fresh(), 'the row derived from Accurate is replaced by the Excel rows of that NPBG');
         $this->assertSame(0, $importer->import($path, $dir)['created'], 're-run updates');
         $this->assertSame(2, StppTransaction::count(), 'no duplicate of the Accurate row');
-        // the Accurate sync does not derive that NPBG again
-        $this->postJson('/api/sync/accurate');
-        $this->assertSame(2, StppTransaction::count());
 
         $first = StppTransaction::where('serial_no_raw', 'SN-0001')->sole();
         $this->assertSame('SN-0001', $first->serial_no_raw);

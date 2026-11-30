@@ -77,7 +77,7 @@ class DashboardAnalyticsService
             ->addSelect([
                 'warehouses.code as warehouse_code',
                 DB::raw('COALESCE(warehouses.name, warehouses.code) as warehouse_label'),
-                DB::raw('COALESCE(items.accurate_category_induk, "Tanpa Kategori") as category_label'),
+                DB::raw("COALESCE(items.accurate_category_induk, 'Tanpa Kategori') as category_label"),
                 'snap.available as sisa_stok',
                 'snap.safety_stock as safety_stock',
                 'snap.selisih as selisih',
@@ -223,7 +223,7 @@ class DashboardAnalyticsService
 
         return DB::table('ppb')->whereIn('kode_barang', $codes)
             // per-line purchase status (Excel "1. PPB - RI"): Requested / Shortage / Completed / Close / Amend
-            ->selectRaw('line_status, count(*) c')->groupBy('line_status')
+            ->selectRaw('line_status, count(*) c')->groupBy('line_status')->orderBy('line_status')
             ->get()->map(fn ($r) => ['name' => $r->line_status ?? 'Tidak diketahui', 'value' => $r->c])->all();
     }
 
@@ -241,7 +241,7 @@ class DashboardAnalyticsService
 
         return DB::table('ppb')->whereIn('kode_barang', $codes)
             ->selectRaw('divisi, count(*) c')->groupBy('divisi')
-            ->orderByDesc('c')->limit(10)
+            ->orderByDesc('c')->orderBy('divisi')->limit(10)
             ->get()->map(fn ($r) => ['name' => ($r->divisi === 'NA' || ! $r->divisi) ? 'Tidak diketahui' : $r->divisi, 'value' => $r->c])->all();
     }
 
@@ -255,9 +255,11 @@ class DashboardAnalyticsService
         // such function. strftime is SQLite's equivalent; substr(...,1,7) on
         // an ISO date string works identically on both since 'YYYY-MM-DD'
         // sorts/slices the same way regardless of driver.
-        $ym = DB::connection()->getDriverName() === 'sqlite'
-            ? "strftime('%Y-%m', tgl_npbg)"
-            : "DATE_FORMAT(tgl_npbg, '%Y-%m')";
+        $ym = match (DB::connection()->getDriverName()) {
+            'sqlite' => "strftime('%Y-%m', tgl_npbg)",
+            'pgsql' => "to_char(tgl_npbg, 'YYYY-MM')",
+            default => "DATE_FORMAT(tgl_npbg, '%Y-%m')",
+        };
 
         return DB::table('npbg')->whereIn('kode_barang', $codes)->whereNotNull('tgl_npbg')
             ->where('tgl_npbg', '>=', now()->subMonthsNoOverflow(12)->startOfMonth())

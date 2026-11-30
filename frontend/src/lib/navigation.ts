@@ -1,4 +1,4 @@
-import { Factory, Layers, PackageMinus, BookOpen, ClipboardCheck, ClipboardList, ClipboardPen, History, FolderTree, Handshake, LayoutDashboard, type LucideIcon, Package, PackageCheck, PackageOpen, Settings, ShoppingCart, Store, Undo2, Users, Wrench, BookOpenCheck, ShieldCheck, ClipboardType, Ruler, Tags, ShieldAlert } from 'lucide-react'
+import { Factory, Layers, PackageMinus, BookOpen, ClipboardCheck, ClipboardList, ClipboardPen, History, FolderTree, Handshake, LayoutDashboard, type LucideIcon, Package, PackageCheck, PackageOpen, Settings, ShoppingCart, Store, Undo2, Users, Wrench, BookOpenCheck, ShieldCheck, ClipboardType, Ruler, Scale, Tags, ShieldAlert, Contact, TrendingUp, Warehouse as WarehouseIcon, FileSignature, BookOpenText } from 'lucide-react'
 
 /** One menu entry: the sidebar, the breadcrumb and the menu search all read this. */
 export interface NavItem {
@@ -34,7 +34,7 @@ export interface NavGroup {
   items: NavItem[]
 }
 
-const APPROVAL_PERMISSIONS = ['item_request.approve_manager', 'item_request.approve_director', 'item_request.handover', 'ppb.approve_manager', 'ppb.approve_director', 'po.approve_director', 'npbg.approve_manager', 'npbg.approve_director']
+const APPROVAL_PERMISSIONS = ['item_request.approve_manager', 'item_request.approve_director', 'item_request.handover', 'ppb.approve_manager', 'ppb.approve_director', 'po.approve_director', 'npbg.approve_manager', 'npbg.approve_director', 'adjustment.approve', 'mrp.approve_manager', 'mrp.approve_director', 'disassembly.approve_manager', 'disassembly.approve_director', 'so.approve_manager', 'so.approve_director']
 
 export const NAV: NavGroup[] = [
   {
@@ -80,15 +80,14 @@ export const NAV: NavGroup[] = [
       {
         to: '/ppb', label: 'Purchase Request', icon: PackageOpen, keywords: 'ppb permintaan pembelian', permissions: ['ppb.view', 'ppb.create'],
         children: [
-          { to: '/ppb/drafts', label: 'Draft Purchase Request', keywords: 'draft ppb perbandingan harga vendor penawaran', permissions: ['ppb.create'] },
+          { to: '/ppb/drafts', label: 'Draft Purchase Request', keywords: 'draft ppb barang perlu dibeli', permissions: ['ppb.create'] },
           { to: '/ppb', label: 'List Purchase Request', keywords: 'ppb permintaan pembelian', permissions: ['ppb.view'] },
         ],
       },
       {
         to: '/purchase-orders', label: 'Purchase Order', icon: ShoppingCart, keywords: 'po purchasing pembelian', permissions: ['po.view', 'po.create', 'po.approve_director'],
         children: [
-          { to: '/purchase-orders/siap-po', label: 'Approved Purchase Request Items', keywords: 'ppb siap po disetujui', permissions: ['po.create'] },
-          { to: '/purchase-orders/draft', label: 'Price Quotation', keywords: 'rfq price quotation penawaran harga vendor perbandingan ketersediaan eta pilihan direktur draft po matriks', permissions: ['po.create', 'po.approve_director'] },
+          { to: '/purchase-orders/siap-po', label: 'Orders', keywords: 'ppb siap po disetujui approved purchase request items pesanan beli buat po', permissions: ['po.create'] },
           { to: '/purchase-orders', label: 'List PO', keywords: 'po purchasing pembelian', permissions: ['po.view'] },
         ],
       },
@@ -96,9 +95,9 @@ export const NAV: NavGroup[] = [
         to: '/ri', label: 'Receipt', icon: PackageCheck, keywords: 'ri penerimaan barang masuk list receipt', permissions: ['ri.view'],
       },
       {
-        to: '/price-list', label: 'Purchase Information', icon: Tags, keywords: 'price list daftar harga matrix vendor item harga beli referensi pricelist', permissions: ['rfq.view'],
+        to: '/price-list', label: 'Purchase Information', icon: Tags, keywords: 'price list daftar harga matrix vendor item harga beli referensi pricelist', permissions: ['rfq.view', 'po.approve_director'],
         children: [
-          { to: '/price-list/drafts', label: 'Draft Purchase Information', keywords: 'draft price list buat harga matrix item vendor set harga', permissions: ['rfq.view'] },
+          { to: '/price-list/drafts', label: 'Draft Purchase Information', keywords: 'draft price list buat harga matrix item vendor set harga', permissions: ['rfq.view', 'po.approve_director'] },
           { to: '/price-list', label: 'Purchase Information', keywords: 'purchase information master price list pricelist harga resmi vendor riwayat history last update', permissions: ['rfq.view'] },
         ],
       },
@@ -126,6 +125,14 @@ export const NAV: NavGroup[] = [
     ],
   },
   {
+    label: 'SALES', tone: 'bg-orange-100 text-orange-700',
+    items: [
+      { to: '/sales-quotations', label: 'Quotations', icon: FileSignature, keywords: 'sq sales quotation penawaran harga pelanggan approval direktur', permissions: ['sq.view'] },
+      { to: '/sales-orders', label: 'Sales Orders', icon: TrendingUp, keywords: 'so sales order penjualan pesanan pelanggan jual', permissions: ['so.view'] },
+      { to: '/sales-information', label: 'Sales Information', icon: BookOpenText, keywords: 'si sales information harga referensi spesifikasi syarat pelanggan', permissions: ['si.view'] },
+    ],
+  },
+  {
     label: 'INVENTARIS', tone: 'bg-emerald-100 text-emerald-700',
     items: [
       {
@@ -144,6 +151,7 @@ export const NAV: NavGroup[] = [
       },
       { to: '/inventory/analysis', label: 'Analisis Safety Stock', icon: ClipboardType, keywords: 'analisis persediaan inventory safety stock', permissions: ['inventory.view_analysis', 'item.safety_stock.view'] },
       { to: '/stock-opnames', label: 'Physical Inventory', icon: ClipboardCheck, keywords: 'stock opname so hitung fisik penyesuaian', permissions: ['opname.view'] },
+      { to: '/stock-adjustments', label: 'Stock Adjustment', icon: Scale, keywords: 'stock adjustment penyesuaian stok selisih koreksi rusak hilang', permissions: ['adjustment.view', 'adjustment.create', 'adjustment.approve', 'adjustment.post'] },
       { to: '/stock-card', label: 'Kartu Stok', icon: BookOpenCheck, keywords: 'stock card kartu stok proyek', permissions: ['item.view', 'inventory.view'] },
     ],
   },
@@ -152,6 +160,8 @@ export const NAV: NavGroup[] = [
     items: [
       { to: '/items?kind=BARANG', label: 'Barang', icon: Package, keywords: 'items master barang stok produk', permissions: ['item.view'] },
       { to: '/items?kind=JASA', label: 'Jasa', icon: Wrench, keywords: 'services master jasa servis layanan', permissions: ['item.view'] },
+      { to: '/warehouses', label: 'Warehouses', icon: WarehouseIcon, keywords: 'master gudang rak lokasi zona baris kolom bin warehouse rack location', permissions: ['master.warehouse.view'] },
+      { to: '/customers', label: 'Customers', icon: Contact, keywords: 'master pelanggan customer', permissions: ['master.customer.manage'] },
       { to: '/vendors', label: 'Vendor', icon: Store, keywords: 'master vendor supplier pemasok', permissions: ['master.vendor.view'] },
       { to: '/employees', label: 'Pekerja', icon: Users, keywords: 'employees master pekerja karyawan pegawai roster', permissions: ['master.employee.view'] },
       { to: '/item-categories', label: 'Kategori Barang', icon: FolderTree, keywords: 'item categories master kategori induk anak prefix barang produk', permissions: ['master.category.view'] },
@@ -164,11 +174,10 @@ export const NAV: NavGroup[] = [
     items: [
       {
         to: '/activity/users', label: 'Log Aktivitas', icon: History, keywords: 'log aktivitas activity audit riwayat sync accurate integrasi', selfPermissions: ['audit_log.view'],
-        permissions: ['audit_log.view', 'sync.accurate.view', 'accurate.session.view'],
+        permissions: ['audit_log.view', 'sync.accurate.view'],
         children: [
             { to: '/activity/users', label: 'User Log', keywords: 'log user aktivitas login logout halaman transaksi edit hapus audit jejak', permissions: ['audit_log.view'] },
             { to: '/sync/history', label: 'Accurate Sync', keywords: 'sync audit log', permissions: ['sync.accurate.view'] },
-            { to: '/accurate/online', label: 'Accurate Online', keywords: 'sesi koneksi', permissions: ['accurate.session.view'] },
         ],
       },
       {
@@ -202,6 +211,10 @@ const EXTRA: { prefix: string; parent: string; label: string }[] = [
   { prefix: '/ppb/drafts/', parent: '/ppb', label: 'Draft Purchase Request' },
   { prefix: '/purchase-orders/draft', parent: '/purchase-orders', label: 'Price Quotation' },
   { prefix: '/price-list/drafts/', parent: '/price-list/drafts', label: 'Draft' },
+  { prefix: '/sales-orders/new', parent: '/sales-orders', label: 'New Sales Order' },
+  { prefix: '/sales-quotations/new', parent: '/sales-quotations', label: 'New Quotation' },
+  { prefix: '/stock-adjustments/new', parent: '/stock-adjustments', label: 'New adjustment' },
+  { prefix: '/stock-adjustments/', parent: '/stock-adjustments', label: 'Detail' },
   { prefix: '/dashboards/', parent: '/dashboards', label: 'Dashboard' },
   { prefix: '/stock-card/project', parent: '/stock-card', label: 'Project' },
   { prefix: '/safety-stocks', parent: '/inventory/analysis', label: 'Detail' },

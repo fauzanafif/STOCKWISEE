@@ -29,7 +29,11 @@ export interface ItemUnitConversion {
   /** 1 of this unit = ratio × the item's own unit */
   ratio: number
   /** ACCURATE ones are changed in Accurate */
-  source: 'ACCURATE' | 'MANUAL'
+  source: 'ACCURATE' | 'MANUAL' | 'PI'
+  /** from a Purchase Information: its PI and PO numbers */
+  source_ref?: string | null
+  /** at purchase: a fixed ratio, or counted at every receipt */
+  mode?: 'FIXED' | 'VARIABLE' | 'UNKNOWN' | null
   /** set against a former base unit of the item: not used until confirmed or corrected */
   needs_review?: boolean
   /** the base unit the ratio was set against */
@@ -96,7 +100,7 @@ export function useUomActions() {
       onSuccess: () => { done(); qc.invalidateQueries({ queryKey: ['units'] }) },
     }),
     saveItemConversion: useMutation({
-      mutationFn: async ({ itemId, ...body }: { itemId: number; unit_id: number; ratio: number }) => api.post(`/api/items/${itemId}/unit-conversions`, body),
+      mutationFn: async ({ itemId, ...body }: { itemId: number; unit_id: number; ratio: number; mode?: 'FIXED' | 'VARIABLE' | null }) => api.post(`/api/items/${itemId}/unit-conversions`, body),
       meta: { successMessage: false },
       onSuccess: done,
     }),

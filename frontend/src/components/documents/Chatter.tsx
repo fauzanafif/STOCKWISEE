@@ -1,32 +1,24 @@
 import { useMemo, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { CalendarClock, Check, History, Loader2, Lock, MessageSquare, MessagesSquare, Paperclip, Pencil, Send, Trash2, X } from 'lucide-react'
+import { History, Loader2, Lock, MessageSquare, MessagesSquare, Paperclip, Pencil, Send, Trash2, X } from 'lucide-react'
 import { useIrByDocument } from '@/features/importantRequests/api'
 import { useAuth } from '@/auth/AuthContext'
 import { apiErrorMessage } from '@/lib/api'
 import { toast } from '@/lib/notify'
 import {
-  DOC_PATH, EVENT_LABEL, FIELD_LABEL, downloadAttachment, fmtWhen, showValue, useAssignees, useAudit, useDocActivities, useDocMutations, useFeed,
-  type DocActivity, type DocType, type FeedItem,
+  DOC_PATH, EVENT_LABEL, FIELD_LABEL, downloadAttachment, fmtWhen, showValue, useAudit, useDocMutations, useFeed,
+  type DocType, type FeedItem,
 } from '@/features/documents/api'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
 import { Modal } from '@/components/ui/modal'
-import { Select } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
 import { confirmDialog } from '@/components/ui/confirm'
 import { cn } from '@/lib/utils'
 
 type Filter = 'all' | 'messages' | 'notes' | 'changes'
 
-const STATE: Record<DocActivity['state'], { label: string; variant: 'default' | 'warning' | 'danger' | 'success' | 'neutral' }> = {
-  PLANNED: { label: 'Planned', variant: 'default' }, TODAY: { label: 'Today', variant: 'warning' }, OVERDUE: { label: 'Overdue', variant: 'danger' },
-  DONE: { label: 'Done', variant: 'success' }, CANCELLED: { label: 'Cancelled', variant: 'neutral' },
-}
-const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` }
-const fmtDue = (d: string | null | undefined) => d ? new Date(d + 'T00:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : '-'
-/** a small text tab: Message / Note / Activity and the timeline filters */
+/** a small text tab: Message / Note and the timeline filters */
 const tab = (active: boolean) => cn('rounded px-2 py-1 text-xs transition-colors', active ? 'bg-muted font-medium text-foreground' : 'text-muted-foreground hover:text-foreground')
 
 /** The message box, always open at the top of the panel. Ctrl+Enter sends. */
@@ -64,40 +56,6 @@ function Composer({ type, id, mode }: { type: DocType; id: number; mode: 'MESSAG
         </Button>
       </div>
     </div>
-  )
-}
-
-function ScheduleModal({ type, id, types, onClose }: { type: DocType; id: number; types: Record<string, string>; onClose: () => void }) {
-  const m = useDocMutations(type, id)
-  const people = useAssignees(type, id, true)
-  const { user } = useAuth()
-  const [kind, setKind] = useState('TODO')
-  const [summary, setSummary] = useState('')
-  const [note, setNote] = useState('')
-  const [assignee, setAssignee] = useState(user ? String(user.id) : '')
-  const [due, setDue] = useState(today())
-  const [err, setErr] = useState<string | null>(null)
-  const submit = () => {
-    setErr(null)
-    if (!assignee) return setErr('Select who does it.')
-    m.schedule.mutate({ activity_type: kind, summary: summary.trim() || null, note: note.trim() || null, assignee_id: Number(assignee), due_date: due }, {
-      onSuccess: () => { toast.success('Activity scheduled.'); onClose() }, onError: (e) => setErr(apiErrorMessage(e)),
-    })
-  }
-  return (
-    <Modal open onClose={onClose} form title="Schedule activity"
-      footer={<><Button variant="outline" size="sm" onClick={onClose}>Cancel</Button><Button size="sm" disabled={m.schedule.isPending} onClick={submit}>{m.schedule.isPending && <Loader2 className="size-4 animate-spin" />} Schedule</Button></>}>
-      <div className="grid gap-3 sm:grid-cols-2">
-        <label className="space-y-1"><span className="text-xs text-muted-foreground">Activity type</span>
-          <Select value={kind} onChange={(e) => setKind(e.target.value)}>{Object.entries(types).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</Select></label>
-        <label className="space-y-1"><span className="text-xs text-muted-foreground">Due date</span><Input type="date" min={today()} value={due} onChange={(e) => setDue(e.target.value)} /></label>
-        <label className="space-y-1 sm:col-span-2"><span className="text-xs text-muted-foreground">Summary</span><Input maxLength={200} value={summary} placeholder={types[kind]} onChange={(e) => setSummary(e.target.value)} /></label>
-        <label className="space-y-1 sm:col-span-2"><span className="text-xs text-muted-foreground">Assigned to</span>
-          <Select value={assignee} onChange={(e) => setAssignee(e.target.value)}><option value="">Select…</option>{(people.data ?? []).map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}</Select></label>
-        <label className="space-y-1 sm:col-span-2"><span className="text-xs text-muted-foreground">Notes</span><Textarea rows={2} maxLength={2000} value={note} onChange={(e) => setNote(e.target.value)} /></label>
-      </div>
-      {err && <p className="mt-3 text-sm text-destructive">{err}</p>}
-    </Modal>
   )
 }
 
@@ -205,15 +163,14 @@ function FeedEntry({ type, id, item, onAudit }: { type: DocType; id: number; ite
 }
 
 /**
- * Odoo-style Chatter as a narrow panel beside the document: write (Message / Note / Activity), the planned
- * activities, then one timeline of messages, internal notes (staff only) and tracked changes, newest first.
+ * Odoo-style Chatter as a narrow panel beside the document: write (Message / Note), then one timeline of messages, internal notes (staff only) and tracked changes, newest first.
  * The full Audit Trail opens from "View details" / the history icon.
  */
 /**
  * "Discuss": take this transaction to Important Request, the place to talk about anything. Opens a new topic
  * pointing at the document; the topics already about it are listed under the same button.
  */
-function DiscussButton({ type, id, number }: { type: DocType; id: number; number: string | null }) {
+export function DiscussButton({ type, id, number }: { type: DocType; id: number; number: string | null }) {
   const { hasPermission } = useAuth()
   const navigate = useNavigate()
   const [open, setOpen] = useState(false)
@@ -255,23 +212,17 @@ function DiscussButton({ type, id, number }: { type: DocType; id: number; number
 const DOC_LABEL: Partial<Record<DocType, string>> = {
   item_request: 'Item Request', delivery_order: 'Delivery Order', ppb_draft: 'Draft Purchase Request', purchase_request: 'Purchase Request',
   purchase_order: 'Purchase Order', receipt: 'Receipt', purchase_return: 'Return', price_list_draft: 'Draft Purchase Information',
+  stock_adjustment: 'Stock Adjustment', stock_opname: 'Stock Opname', mrp_order: 'Manufacturing Order', disassembly_order: 'Disassembly Order', sales_order: 'Sales Order',
 }
 
 export function Chatter({ type, id, className }: { type: DocType; id: number; className?: string }) {
   const feed = useFeed(type, id)
-  const acts = useDocActivities(type, id)
-  const m = useDocMutations(type, id)
   const [mode, setMode] = useState<'MESSAGE' | 'NOTE'>('MESSAGE')
   const [filter, setFilter] = useState<Filter>('all')
-  const [scheduling, setScheduling] = useState(false)
   const [auditOpen, setAuditOpen] = useState(false)
-  const staff = feed.data?.meta.staff ?? false
+  const staff = feed.data?.meta?.staff ?? false
   const items = useMemo(() => (feed.data?.data ?? []).filter((i) =>
     filter === 'all' ? true : filter === 'messages' ? i.kind === 'MESSAGE' : filter === 'notes' ? i.kind === 'NOTE' : i.kind === 'TRACKING'), [feed.data, filter])
-  const open = (acts.data?.manual ?? []).filter((a) => a.state !== 'DONE' && a.state !== 'CANCELLED')
-  const closed = (acts.data?.manual ?? []).filter((a) => a.state === 'DONE' || a.state === 'CANCELLED')
-  const system = acts.data?.system ?? []
-  const onError = (e: unknown) => toast.fromError(e, apiErrorMessage(e))
   const writeMode = staff ? mode : 'MESSAGE'
 
   return (
@@ -279,53 +230,14 @@ export function Chatter({ type, id, className }: { type: DocType; id: number; cl
       <div className="flex items-center justify-between gap-2 border-b px-3 py-2">
         <h2 className="text-sm font-semibold">Chatter</h2>
         <div className="flex items-center gap-0.5">
-          <DiscussButton type={type} id={id} number={feed.data?.meta.document?.number ?? null} />
+          <DiscussButton type={type} id={id} number={feed.data?.meta?.document?.number ?? null} />
           <button type="button" aria-pressed={writeMode === 'MESSAGE'} className={tab(writeMode === 'MESSAGE')} onClick={() => setMode('MESSAGE')}>Message</button>
           {staff && <button type="button" aria-pressed={writeMode === 'NOTE'} className={tab(writeMode === 'NOTE')} onClick={() => setMode('NOTE')}>Note</button>}
-          {acts.data?.can_schedule && <button type="button" className={tab(false)} onClick={() => setScheduling(true)}>Activity</button>}
         </div>
       </div>
 
-      <div className="space-y-3 border-b p-3">
+      <div className="border-b p-3">
         <Composer key={writeMode} type={type} id={id} mode={writeMode} />
-
-        {(system.length > 0 || open.length > 0) && (
-          <div>
-            <div className="mb-0.5 text-xs font-medium text-muted-foreground">Planned activities</div>
-            <ul className="divide-y">
-              {system.map((s, i) => (
-                <li key={`s${i}`} className="flex gap-2 py-1.5">
-                  <CalendarClock className={cn('mt-0.5 size-3.5 shrink-0', s.for_you ? 'text-primary' : 'text-muted-foreground')} />
-                  <div className="min-w-0 flex-1">
-                    <div className="text-[13px] leading-snug">{s.summary}</div>
-                    <div className="text-xs text-muted-foreground">{s.responsible}{s.for_you ? ' · you' : ''}{s.since ? ` · since ${fmtWhen(s.since)}` : ''} · from the document status</div>
-                  </div>
-                </li>
-              ))}
-              {open.map((a) => (
-                <li key={a.id} className="flex gap-2 py-1.5">
-                  <CalendarClock className="mt-0.5 size-3.5 shrink-0 text-violet-600" />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-start justify-between gap-1.5">
-                      <div className="min-w-0 text-[13px] leading-snug">{a.summary} <span className="text-xs text-muted-foreground">· {a.type_label}</span></div>
-                      <Badge variant={STATE[a.state].variant} className="shrink-0">{STATE[a.state].label}</Badge>
-                    </div>
-                    <div className="text-xs text-muted-foreground">{a.assignee_name} · due {fmtDue(a.due_date)} · by {a.created_by_name}</div>
-                    {a.note && <div className="mt-0.5 whitespace-pre-wrap text-xs">{a.note}</div>}
-                    {(a.can_complete || a.can_cancel) && (
-                      <div className="mt-1 flex gap-1">
-                        {a.can_complete && <Button size="sm" variant="outline" className="h-6 px-2 text-xs" disabled={m.done.isPending} onClick={() => m.done.mutate({ activityId: a.id, note: null }, { onSuccess: () => toast.success('Activity done.'), onError })}><Check className="size-3.5" /> Done</Button>}
-                        {a.can_cancel && <Button size="sm" variant="ghost" className="h-6 px-2 text-xs text-muted-foreground" aria-label="Cancel activity" onClick={async () => {
-                          if (await confirmDialog({ message: 'Cancel this activity?', danger: true })) m.cancel.mutate(a.id, { onError })
-                        }}><X className="size-3.5" /> Cancel</Button>}
-                      </div>
-                    )}
-                  </div>
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
       </div>
 
       <div className="flex items-center justify-between gap-1 border-b px-2 py-1.5">
@@ -346,16 +258,7 @@ export function Chatter({ type, id, className }: { type: DocType; id: number; cl
         {filter === 'changes' && items.length > 0 && (
           <button type="button" className="mt-3 text-xs text-primary hover:underline" onClick={() => setAuditOpen(true)}>View details</button>
         )}
-        {closed.length > 0 && (
-          <details className="mt-3 border-t pt-2">
-            <summary className="cursor-pointer text-xs text-muted-foreground">Completed activities ({closed.length})</summary>
-            <ul className="mt-1.5 space-y-1">{closed.map((a) => (
-              <li key={a.id} className="text-xs text-muted-foreground"><Badge variant={STATE[a.state].variant}>{STATE[a.state].label}</Badge> {a.summary} · {a.assignee_name}{a.done_at ? ` · ${fmtWhen(a.done_at)} by ${a.done_by_name ?? '-'}` : ''}{a.done_note ? ` · ${a.done_note}` : ''}</li>
-            ))}</ul>
-          </details>
-        )}
       </div>
-      {scheduling && acts.data && <ScheduleModal type={type} id={id} types={acts.data.types} onClose={() => setScheduling(false)} />}
       {auditOpen && <AuditModal type={type} id={id} onClose={() => setAuditOpen(false)} />}
     </section>
   )

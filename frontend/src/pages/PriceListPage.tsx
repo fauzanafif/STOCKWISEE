@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { AlertCircle, ArrowDown, ArrowUp, ArrowUpDown, CheckCircle2, Grid3x3, List, Plus, X } from 'lucide-react'
+import { AlertCircle, ArrowDown, ArrowUp, ArrowUpDown, CheckCircle2, Grid3x3, List, Plus, StickyNote, X, Star } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { useAuth } from '@/auth/AuthContext'
 import { DataTable, type Column } from '@/components/DataTable'
@@ -9,6 +9,7 @@ import { PageHeader } from '@/components/PageHeader'
 import { PriceDialog, StatusBadge, type PriceTarget } from '@/components/priceList/PriceDialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { Modal } from '@/components/ui/modal'
 import { Select } from '@/components/ui/select'
 import { useItemOptions } from '@/features/inventory/api'
 import { useVendors } from '@/features/purchasing/api'
@@ -29,7 +30,7 @@ function useDebounced<T>(value: T, ms = 350) {
 
 const fmtDate = (d: string | null) => (d ? new Date(`${d}T00:00:00`).toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' }) : '—')
 
-/** One crossing of the matrix: the vendor's price for the item, coloured by its status. */
+/** One crossing of the matrix: the vendor's price for the item, coloured by its status; green = the Direktur's pick (the lowest price is only a label). */
 function Cell({ cell, lowest, onOpen, onAdd }: { cell?: PriceCell; lowest: boolean; onOpen: (id: number) => void; onAdd?: () => void }) {
   if (!cell) {
     return onAdd
@@ -40,21 +41,26 @@ function Cell({ cell, lowest, onOpen, onAdd }: { cell?: PriceCell; lowest: boole
   }
   const tone = cell.status === 'EXPIRED' ? 'border-amber-200 bg-amber-50/70 hover:bg-amber-50 dark:border-amber-900 dark:bg-amber-950/30'
     : cell.status === 'DRAFT' ? 'border-dashed border-slate-300 bg-card hover:bg-muted/60'
-      : lowest ? 'border-emerald-300 bg-emerald-50 hover:bg-emerald-100/70 dark:border-emerald-800 dark:bg-emerald-950/30'
+      : cell.preferred ? 'border-emerald-300 bg-emerald-50 hover:bg-emerald-100/70 dark:border-emerald-800 dark:bg-emerald-950/30'
         : 'border-transparent bg-card hover:border-border hover:bg-muted/50'
   return (
     <button type="button" onClick={() => onOpen(cell.id)} title={`${cell.status}${cell.valid_until ? ` · valid until ${fmtDate(cell.valid_until)}` : ''}`}
       className={cn('flex min-h-[52px] w-full flex-col items-end justify-center rounded-md border px-2.5 py-1.5 text-right transition-colors', tone)}>
-      <span className={cn('text-[13.5px] font-semibold tabular-nums', cell.status === 'EXPIRED' && 'text-amber-800 dark:text-amber-300', cell.status === 'DRAFT' && 'text-muted-foreground', lowest && cell.status === 'ACTIVE' && 'text-emerald-700 dark:text-emerald-300')}>
+      <span className={cn('text-[13.5px] font-semibold tabular-nums', cell.status === 'EXPIRED' && 'text-amber-800 dark:text-amber-300', cell.status === 'DRAFT' && 'text-muted-foreground', cell.preferred && cell.status === 'ACTIVE' && 'text-emerald-700 dark:text-emerald-300')}>
         {rupiah(cell.price)}
       </span>
       <span className="flex items-center gap-1 text-[11px] text-muted-foreground">
         /{cell.unit ?? '?'}{cell.min_qty > 1 && ` · min ${cell.min_qty}`}
+        {cell.conversion === 'VARIABLE' && <span className="text-sky-700 dark:text-sky-300" title={`Stocked in ${cell.stock_unit}. How many ${cell.stock_unit} one ${cell.unit} holds varies: counted at every receipt.`}>· varies</span>}
+        {cell.conversion === 'FIXED' && cell.stock_unit && cell.unit !== cell.stock_unit && <span title={`Fixed ratio to ${cell.stock_unit}`}>· fixed</span>}
+        {cell.conversion === 'UNKNOWN' && <span className="text-amber-700">· conversion ?</span>}
         {cell.status === 'EXPIRED' && <span className="font-medium text-amber-700">· Expired</span>}
         {cell.status === 'DRAFT' && <span className="font-medium">· Draft</span>}
-        {lowest && cell.status === 'ACTIVE' && <span className="font-medium text-emerald-700">· Lowest</span>}
+        {lowest && cell.status === 'ACTIVE' && <span>· Lowest</span>}
+        {cell.preferred && <span className="inline-flex items-center gap-0.5 font-medium text-emerald-700 dark:text-emerald-400" title="The Direktur's pick: a PO takes this vendor by default"><Star className="size-3 fill-emerald-500 text-emerald-600" />Pick</span>}
         {(cell.tiers ?? 1) > 1 && <span title="More prices (tiers) in the List view">· +{(cell.tiers ?? 1) - 1}</span>}
       </span>
+      {cell.updated_at && <span className="text-[10.5px] text-muted-foreground" title={cell.updated_by ? `by ${cell.updated_by}` : undefined}>Last update {new Date(cell.updated_at).toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: '2-digit' })}</span>}
       <span className="flex items-center gap-1 text-[10.5px]">
         {taxShort(cell.price_type, cell.ppn_rate) ? <span className="text-muted-foreground">{taxShort(cell.price_type, cell.ppn_rate)}</span> : null}
         {(cell.missing?.length ?? 0) > 0 && (
@@ -68,11 +74,28 @@ function Cell({ cell, lowest, onOpen, onAdd }: { cell?: PriceCell; lowest: boole
   )
 }
 
+/** The vendor's note on a price: its text, who wrote it and when. */
+function NoteButton({ cell, vendor }: { cell?: PriceCell; vendor: string }) {
+  const [open, setOpen] = useState(false)
+  if (!cell?.note) return null
+  return (
+    <>
+      <button type="button" aria-label={`Note ${vendor}`} title="Note" onClick={() => setOpen(true)} className="absolute left-1.5 top-1.5 z-[2] rounded p-0.5 text-amber-600 hover:bg-amber-100"><StickyNote className="size-3.5" /></button>
+      {open && (
+        <Modal open onClose={() => setOpen(false)} title={`Note · ${vendor}`} className="max-w-md">
+          <p className="whitespace-pre-wrap text-sm">{cell.note.text}</p>
+          <p className="mt-3 text-xs text-muted-foreground">{cell.note.by ?? '-'}{cell.note.at ? ` · ${new Date(cell.note.at).toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' })}` : ''}</p>
+        </Modal>
+      )}
+    </>
+  )
+}
+
 function Legend() {
   const dot = 'inline-block size-2.5 rounded-sm border'
   return (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
-      <span className="flex items-center gap-1.5"><span className={cn(dot, 'border-emerald-300 bg-emerald-50')} /> Lowest active price</span>
+      <span className="flex items-center gap-1.5"><span className={cn(dot, 'border-emerald-300 bg-emerald-50')} /> Direktur's pick</span>
       <span className="flex items-center gap-1.5"><span className={cn(dot, 'bg-card')} /> Active</span>
       <span className="flex items-center gap-1.5"><span className={cn(dot, 'border-dashed border-slate-400 bg-card')} /> Draft</span>
       <span className="flex items-center gap-1.5"><span className={cn(dot, 'border-amber-300 bg-amber-50')} /> Expired</span>
@@ -140,10 +163,10 @@ export function PriceListPage() {
     { key: 'code', header: <SortHead k="item_code">Item Code</SortHead>, cell: (r) => <span className="font-medium tabular-nums">{r.item_code}</span>, className: 'whitespace-nowrap' },
     { key: 'name', header: <SortHead k="item_name">Item Name</SortHead>, cell: (r) => <span className="line-clamp-2 min-w-[14rem]">{r.item_name}</span> },
     { key: 'vendor', header: <SortHead k="vendor">Vendor</SortHead>, cell: (r) => r.vendor },
-    { key: 'price', header: <SortHead k="price" right>Vendor Price</SortHead>, cell: (r) => <span className="font-semibold tabular-nums">{rupiah(r.price)}</span>, className: 'text-right whitespace-nowrap' },
+    { key: 'price', header: <SortHead k="price" right>Vendor Price</SortHead>, cell: (r) => <><span className="font-semibold tabular-nums">{rupiah(r.price)}</span>{r.updated_at && <span className="block whitespace-nowrap text-[11px] text-muted-foreground" title={r.updated_by ? `by ${r.updated_by}` : undefined}>Last update {fmtDate(r.updated_at.slice(0, 10))}</span>}</>, className: 'text-right whitespace-nowrap' },
     { key: 'tax', header: 'PPN', cell: (r) => taxShort(r.price_type, r.ppn_rate) ?? <span className="text-amber-700">not set</span>, className: 'whitespace-nowrap text-xs' },
     { key: 'final', header: 'Final Price', cell: (r) => (r.final_price != null ? <span className="tabular-nums">{rupiah(r.final_price)}</span> : '—'), className: 'text-right whitespace-nowrap' },
-    { key: 'unit', header: 'Purchase UOM', cell: (r) => <span>{r.unit}{r.unit_ratio !== 1 && <span className="text-xs text-muted-foreground"> (= {r.unit_ratio} {r.base_unit})</span>}</span>, className: 'whitespace-nowrap' },
+    { key: 'unit', header: 'Purchase UOM', cell: (r) => <span>{r.unit}{r.conversion === 'VARIABLE' ? <span className="text-xs text-muted-foreground"> (stock {r.base_unit}, varies)</span> : r.unit_ratio !== 1 && <span className="text-xs text-muted-foreground"> (= {r.unit_ratio} {r.base_unit})</span>}</span>, className: 'whitespace-nowrap' },
     { key: 'min', header: <SortHead k="min_qty" right>Min. Qty</SortHead>, cell: (r) => <span className="tabular-nums">{r.min_qty}</span>, className: 'text-right' },
     { key: 'lead', header: <SortHead k="lead_time_days" right>Lead Time</SortHead>, cell: (r) => (r.lead_time_days != null ? `${r.lead_time_days} d` : '—'), className: 'text-right whitespace-nowrap' },
     { key: 'until', header: <SortHead k="valid_until">Valid Until</SortHead>, cell: (r) => fmtDate(r.valid_until), className: 'whitespace-nowrap' },
@@ -235,10 +258,12 @@ export function PriceListPage() {
                       <td className="sticky left-0 z-[5] border-b border-r bg-card px-3 py-2 group-hover:bg-muted/40">
                         <div className="text-[13px] font-medium tabular-nums">{r.item.code}</div>
                         <div className="line-clamp-2 max-w-[11rem] text-xs sm:max-w-[22rem] text-muted-foreground" title={r.item.description}>{r.item.description}</div>
+                        {r.comparable === false && <span className="mt-0.5 block text-[10.5px] text-amber-700" title="The vendors sell it in units whose content varies, so the prices cannot be compared directly.">Prices not comparable</span>}
                         {r.price_count === 0 && <span className="mt-0.5 inline-block rounded bg-muted px-1.5 text-[10.5px] text-muted-foreground">No price yet</span>}
                       </td>
                       {m.vendors.map((v) => (
-                        <td key={v.id} className="border-b p-1 align-middle">
+                        <td key={v.id} className="relative border-b p-1 align-middle">
+                          <NoteButton cell={r.cells[v.id]} vendor={v.name} />
                           <Cell cell={r.cells[v.id]} lowest={r.cells[v.id]?.id === r.lowest_price_id} onOpen={(id) => setOpen({ id })}
                             onAdd={canCreate ? () => setOpen({ item: r.item, vendorId: v.id }) : undefined} />
                         </td>

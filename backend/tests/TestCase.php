@@ -17,6 +17,9 @@ abstract class TestCase extends BaseTestCase
 
         // Reset the (array) cache so per-route rate limiters don't leak across tests.
         Cache::flush();
+
+        // An export sets a 300 s limit for its web request; in the test run it would cap the whole suite.
+        set_time_limit(0);
     }
 
     /**

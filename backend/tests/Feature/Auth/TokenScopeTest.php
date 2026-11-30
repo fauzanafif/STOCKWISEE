@@ -12,8 +12,7 @@ use Tests\TestCase;
 /**
  * Uses REAL tokens (POST /api/login, and a manually created token) instead of
  * Sanctum::actingAs(), because actingAs() without abilities hides the actual
- * risk: a token created without explicit abilities gets ['*'], and '*'
- * satisfies `abilities:agent:sync`.
+ * risk: a token created without explicit abilities gets ['*'].
  */
 class TokenScopeTest extends TestCase
 {
@@ -30,29 +29,13 @@ class TokenScopeTest extends TestCase
             ->assertOk()->json('token');
     }
 
-    public function test_human_login_token_cannot_call_sync_agent_endpoints(): void
+    public function test_the_removed_sync_agent_endpoints_are_gone_for_every_token(): void
     {
-        $token = $this->loginToken('karyawan');
-
-        $this->withToken($token)->postJson('/api/agent/sync/sessions')->assertForbidden();
-    }
-
-    public function test_legacy_wildcard_token_cannot_call_sync_agent_endpoints(): void
-    {
-        // Tokens issued before this fix carry ['*'] — they must be refused too.
+        // the Accurate Sync Agent (server 192.168.2.41) was removed: nothing answers there any more
         $user = User::factory()->create();
-        $token = $user->createToken('old-spa-token')->plainTextToken;
-        $this->assertSame(['*'], PersonalAccessToken::findToken($token)->abilities);
-
-        $this->withToken($token)->postJson('/api/agent/sync/sessions')->assertForbidden();
-    }
-
-    public function test_agent_token_still_works(): void
-    {
-        $user = User::factory()->create();
-        $token = $user->createToken('sync-agent', ['agent:sync'])->plainTextToken;
-
-        $this->withToken($token)->postJson('/api/agent/sync/sessions')->assertSuccessful();
+        $agent = $user->createToken('sync-agent', ['agent:sync'])->plainTextToken;
+        $this->withToken($agent)->postJson('/api/agent/sync/sessions')->assertNotFound();
+        $this->withToken($this->loginToken('karyawan'))->postJson('/api/sync/accurate')->assertNotFound();
     }
 
     public function test_human_login_token_still_works_for_the_app(): void

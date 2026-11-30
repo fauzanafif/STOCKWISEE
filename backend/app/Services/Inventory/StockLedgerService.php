@@ -148,7 +148,7 @@ class StockLedgerService
     private function refreshSnapshot(int $itemId): void
     {
         $sum = Inventory::query()->where('item_id', $itemId)
-            ->selectRaw('SUM(actual_qty) a, SUM(reserved_qty) r, MAX(stock_known) k')->first();
+            ->selectRaw('SUM(actual_qty) a, SUM(reserved_qty) r, MAX(CASE WHEN stock_known THEN 1 ELSE 0 END) k')->first();
         $values = ['actual' => round((float) $sum->a, 2), 'reserved' => round((float) $sum->r, 2),
             'available' => round((float) $sum->a - (float) $sum->r, 2), 'stock_known' => (bool) $sum->k, 'updated_at' => now()];
         // the all-warehouses row (warehouse_id null) — the one the analysis writes and the pages read

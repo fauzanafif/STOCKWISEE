@@ -28,6 +28,9 @@ class NpbgSerialTest extends TestCase
 
     private function mirror(): void
     {
+        if (DB::getDriverName() === 'mysql') {
+            $this->markTestSkipped('makes the Accurate serial tables inside the test transaction: MySQL commits on DDL (runs on PostgreSQL)');
+        }
         if (! Schema::hasTable('accurate_serialnumbers')) {
             Schema::create('accurate_serialnumbers', function (Blueprint $t) {
                 $t->integer('SNID'); $t->string('SERIALNUMBER'); $t->string('ITEMNO'); $t->date('EXPIREDDATE')->nullable(); $t->integer('SNTYPE')->nullable();

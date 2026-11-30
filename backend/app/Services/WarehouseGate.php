@@ -22,7 +22,7 @@ use Illuminate\Validation\ValidationException;
  */
 final class WarehouseGate
 {
-    public const OWNERS = ['MO', 'DSA'];
+    public const OWNERS = ['MO', 'DSA', 'SO'];
 
     public function __construct(private readonly ItemRequestService $requests) {}
 
@@ -39,11 +39,13 @@ final class WarehouseGate
      * and typed by $user; it then follows the normal Item Request flow.
      *
      * @param  array<int, string>  $lines  item id => qty in the item's Base UOM
+     * @param  array<int|string, array{deskripsi_barang:string, qty:string, satuan:?string, note:?string}>  $free  key => an item typed freely (not in
+     *         the master yet): admin gudang matches it when verifying; $onFree gets key => the Item Request line made for it
      */
-    public function requestItems(string $owner, int $ownerId, User $user, ?User $requester, array $lines, string $note): ItemRequest
+    public function requestItems(string $owner, int $ownerId, User $user, ?User $requester, array $lines, string $note, array $free = [], ?\Closure $onFree = null): ItemRequest
     {
         $lines = array_filter($lines, fn ($q) => MrpQty::cmp($q, '0') > 0);
-        if ($lines === []) {
+        if ($lines === [] && $free === []) {
             throw ValidationException::withMessages(['lines' => 'Tidak ada barang yang perlu diminta lagi.']);
         }
         $items = Item::whereIn('id', array_keys($lines))->get()->keyBy('id');
@@ -51,14 +53,18 @@ final class WarehouseGate
         $person = $requester ?? $user;
         $profile = PublicItemRequestController::profile($person);
 
-        return DB::transaction(function () use ($owner, $ownerId, $user, $person, $profile, $lines, $items, $units, $note) {
+        return DB::transaction(function () use ($owner, $ownerId, $user, $person, $profile, $lines, $items, $units, $note, $free, $onFree) {
             $made = $this->requests->create(
                 ['id' => $person->id, 'name' => $profile['name'] ?: $person->name, 'contact' => $profile['contact'], 'ip' => request()?->ip()],
                 ['divisi' => $profile['divisi'], 'note' => $note, 'lines' => collect($lines)->map(fn ($q, $id) => [
                     'item_id' => (int) $id, 'deskripsi_barang' => $items[$id]->description ?? $items[$id]->code ?? "#{$id}",
                     'qty' => MrpQty::show($q), 'satuan' => $units[$items[$id]->unit_id ?? 0] ?? null,
-                ])->values()->all()],
+                ])->values()->concat(array_values($free))->all()],
             );
+            if ($free !== [] && $onFree) {
+                // made in the order given: the free items come after the items of the master
+                $onFree(array_combine(array_keys($free), $made->lines()->orderBy('id')->pluck('id')->slice(count($lines))->values()->all()));
+            }
             if ((int) $person->id !== (int) $user->id) {
                 $made->update(['entered_by' => $user->id]);
             }
@@ -141,7 +147,7 @@ final class WarehouseGate
         }
 
         return DB::table('ri')->join('items', 'items.code', '=', 'ri.kode_barang')->whereIn('ri.no_ri', $nos->all())
-            ->groupBy('items.id')->selectRaw('items.id, SUM(ri.kuantitas * COALESCE(ri.unit_ratio, 1)) q')->pluck('q', 'id')
+            ->groupBy('items.id')->selectRaw('items.id, SUM('.\App\Models\Ri::stockSql().') q')->pluck('q', 'id')
             ->mapWithKeys(fn ($q, $id) => [(int) $id => MrpQty::dec($q)])->all();
     }
 

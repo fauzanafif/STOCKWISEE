@@ -39,7 +39,8 @@ class ItemRequestProxyService
 
     public static function allowed(ItemRequest $r): bool
     {
-        return ! in_array($r->status, self::FINAL, true);
+        // a Sales Order's goods are shipped to the customer, nobody collects them for the requester
+        return ! in_array($r->status, self::FINAL, true) && ! \App\Support\RequestOrigin::isSale($r);
     }
 
     /** @return list<array{name: string, divisi: ?string}> active workers whose name has $q in it (names starting with it first) */
@@ -58,6 +59,9 @@ class ItemRequestProxyService
 
     public function create(ItemRequest $r, string $name): ItemRequestProxy
     {
+        if (\App\Support\RequestOrigin::isSale($r)) {
+            throw ValidationException::withMessages(['name' => 'Barang Sales Order dikirim ke pelanggan, tidak diambil lewat wakil.']);
+        }
         if (! self::allowed($r)) {
             throw ValidationException::withMessages(['name' => 'Request ini sudah selesai / ditutup, tidak ada barang yang diambil lagi.']);
         }

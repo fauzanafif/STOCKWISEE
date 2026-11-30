@@ -29,11 +29,11 @@ function OrderList({ rows, empty }: { rows: Dsa[]; empty: string }) {
 /** The Disassembly Orders' counts and to-do: waiting for this user, Done not yet in Accurate (a part of the Manufacturing app dashboard). */
 export function DisassemblyDashboardBody({ counts = true }: { counts?: boolean }) {
   const { data } = useDsaDashboard()
-  const statuses: DsaStatus[] = ['DRAFT', 'CONFIRMED', 'IN_PROGRESS', 'TO_CLOSE', 'DONE', 'CANCELLED']
+  const statuses: DsaStatus[] = ['DRAFT', 'WAITING', 'CONFIRMED', 'IN_PROGRESS', 'TO_CLOSE', 'DONE', 'CANCELLED']
   const tile = cn(COUNT_TILE, 'transition-colors hover:bg-muted/40')
   return (
     <div className="space-y-4">
-      {counts && <div className="grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-8">
+      {counts && <div className="grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-9">
         <Link to="/disassembly/orders" className={tile}><div className="text-xs font-medium text-muted-foreground">Total</div><div className="mt-0.5 text-lg font-semibold tabular-nums">{data?.total ?? '–'}</div></Link>
         {statuses.map((s) => (
           <Link key={s} to={`/disassembly/orders?status=${s}`} className={tile}>

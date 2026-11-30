@@ -53,19 +53,22 @@ class ActivityLogController extends Controller
             ->when($f['from'] ?? null, fn ($q, $v) => $q->where('created_at', '>=', Carbon::parse($v)->startOfDay()))
             ->when($f['to'] ?? null, fn ($q, $v) => $q->where('created_at', '<=', Carbon::parse($v)->endOfDay()))
             ->when($f['search'] ?? null, function ($q, $v) {
-                $like = '%'.str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $v).'%';
-                $q->where(fn ($w) => $w->where('description', 'like', $like)->orWhere('subject', 'like', $like)
-                    ->orWhere('path', 'like', $like)->orWhere('user_name', 'like', $like)->orWhere('ip', 'like', $like));
+                foreach (\App\Support\LooseSearch::words($v) as $word) {
+                    $like = '%'.str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $word).'%';
+                    $q->where(fn ($w) => $w->where('description', 'like', $like)->orWhere('subject', 'like', $like)
+                        ->orWhere('path', 'like', $like)->orWhere('user_name', 'like', $like)->orWhere('ip', 'like', $like));
+                }
             })
             ->orderByDesc('id');
         $page = $q->paginate($f['per_page'] ?? 50);
+        $money = \App\Support\Prices::purchase($request->user());
 
         return response()->json([
             'data' => collect($page->items())->map(fn (UserActivityLog $l) => [
                 'id' => $l->id, 'at' => $l->created_at?->toIso8601String(), 'user_id' => $l->user_id, 'user_name' => $l->user_name,
                 'event' => $l->event, 'module' => $l->module, 'description' => $l->description, 'subject' => $l->subject,
                 'method' => $l->method, 'path' => $l->path, 'route' => $l->route, 'status' => $l->status,
-                'ip' => $l->ip, 'user_agent' => $l->user_agent, 'details' => $l->details,
+                'ip' => $l->ip, 'user_agent' => $l->user_agent, 'details' => $money ? $l->details : \App\Support\Prices::masked($l->details),
             ]),
             'meta' => [
                 'page' => $page->currentPage(), 'last_page' => $page->lastPage(), 'total' => $page->total(), 'per_page' => $page->perPage(),

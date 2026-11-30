@@ -6,6 +6,7 @@ import { cn } from '@/lib/utils'
 /**
  * The app's popups: one card with an emoticon that says how it went, the reason under it.
  * success 😊👍 · invalid (not as required, a 4xx answer) 😆 · fail (server / connection) 😢 · info 💡
+ * Success shows at the top center, the rest at the top right.
  * A drop-in for sonner's `toast` (success / error / info / warning / message), plus `invalid`.
  */
 type Kind = 'success' | 'invalid' | 'fail' | 'info'
@@ -50,7 +51,7 @@ function Card({ id, kind, message, title, duration }: { id: string | number; kin
 
 function show(kind: Kind, message: React.ReactNode, opts?: ExternalToast & { title?: string }) {
   const duration = opts?.duration ?? DURATION[kind]
-  return sonner.custom((id) => <Card id={id} kind={kind} message={message} title={opts?.title} duration={duration} />, { ...opts, duration, unstyled: true })
+  return sonner.custom((id) => <Card id={id} kind={kind} message={message} title={opts?.title} duration={duration} />, { ...(kind === 'success' ? { position: 'top-center' as const } : {}), ...opts, duration, unstyled: true })
 }
 
 /** 4xx (a rule not met: validation, not allowed, not found) → invalid; the rest (5xx, no connection) → fail */

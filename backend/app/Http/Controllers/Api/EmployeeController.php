@@ -23,8 +23,8 @@ class EmployeeController extends Controller
     /** GET /api/employees?search=&department_id=&is_active= */
     public function index(Request $request): JsonResponse
     {
-        $q = Employee::query()->with('department:id,name', 'user:id,name,username')->orderBy('name');
-        foreach (preg_split('/\s+/', $request->string('search')->trim()->value(), -1, PREG_SPLIT_NO_EMPTY) as $w) {
+        $q = Employee::query()->with('department:id,name', 'user:id,name,username')->orderBy('name')->orderBy('id');
+        foreach (\App\Support\LooseSearch::words($request->string('search')->value()) as $w) {
             $q->where(fn ($x) => $x->where('name', 'like', "%{$w}%")->orWhere('position', 'like', "%{$w}%")
                 ->orWhere('phone_wa', 'like', "%{$w}%")->orWhere('phone_office', 'like', "%{$w}%")
                 ->orWhereHas('department', fn ($d) => $d->where('name', 'like', "%{$w}%")));
@@ -38,7 +38,7 @@ class EmployeeController extends Controller
     /** GET /api/employees/departments — the divisi to pick from. */
     public function departments(): JsonResponse
     {
-        return response()->json(['data' => Department::query()->orderBy('name')->get(['id', 'name'])]);
+        return response()->json(['data' => Department::query()->orderBy('name')->orderBy('id')->get(['id', 'name'])]);
     }
 
     /** POST /api/employees/departments {name} — a new divisi; one with the same name (any case) is given back instead. */

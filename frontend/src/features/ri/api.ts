@@ -23,9 +23,16 @@ export interface Ri {
   deskripsi_barang: string | null
   kuantitas: number | null
   satuan: string | null
-  /** stock took kuantitas × unit_ratio of base_satuan */
+  /** the ratio of this receipt (stock_qty ÷ kuantitas): never a factor of the item */
   unit_ratio?: number
   base_satuan?: string | null
+  /** exactly what went into stock (null: a receipt from before, kuantitas × unit_ratio) */
+  stock_qty?: number | null
+  conversion_mode?: 'FIXED' | 'VARIABLE' | 'MANUAL' | null
+  conversion_note?: string | null
+  recorded_by?: { name: string | null; at: string | null } | null
+  packages?: { seq: number; qty: number; counted: number; note: string | null }[]
+  item_id?: number | null
   harga_satuan: number | null
   /** from the Accurate Department of the line (format since Sept 2026), else ITEMRESERVED3 */
   pemeriksa: string | null
@@ -48,15 +55,28 @@ export interface Ri {
   /** documents of the RI (surat jalan / invoice, slots doc1..doc3, photo or PDF), on its detail */
   documents?: { slot: string; file_name: string | null; mime: string | null }[]
   /** every line of the same RI document, on its detail */
-  lines?: { id: number; kode_barang: string | null; deskripsi_barang: string | null; kuantitas: number | null; satuan: string | null; unit_ratio?: number; base_satuan?: string | null; harga_satuan: number | null; no_seri: string | null; no_po: string | null; no_ppb: string | null; photos?: string[] }[]
+  lines?: { id: number; kode_barang: string | null; deskripsi_barang: string | null; kuantitas: number | null; satuan: string | null; unit_ratio?: number; base_satuan?: string | null; stock_qty?: number | null; conversion_mode?: Ri['conversion_mode']; conversion_note?: string | null; harga_satuan: number | null; no_seri: string | null; no_po: string | null; no_ppb: string | null; photos?: string[] }[]
   created_at: string
   updated_at: string
 }
 
-export type RiSource = 'PO' | 'BEKAS' | 'MANUAL'
+export type RiSource = 'PO' | 'BEKAS' | 'MANUAL' | 'MO'
+/** the sources a new Receipt may have; BEKAS is off for now (older Receipts keep it) */
+export const RI_NEW_SOURCES: RiSource[] = ['PO', 'MO', 'MANUAL']
 
 export const RI_SOURCE: Record<RiSource | 'ACCURATE', string> = {
-  PO: 'From PO', BEKAS: 'Pengembalian bekas', MANUAL: 'Manual', ACCURATE: 'Accurate (tanpa PO)',
+  PO: 'From PO', BEKAS: 'Pengembalian bekas', MANUAL: 'Manual', ACCURATE: 'Accurate (tanpa PO)', MO: 'Leftover from MO',
+}
+
+/** Leftover material of an MO in production, waiting to come back to the warehouse */
+export interface RiMoLeftover { id: number; mo_id: number; mo_number: string; mo_product: string; item_id: number; kode_barang: string | null; deskripsi: string | null; satuan: string | null; estimate: number; received: number }
+
+export function useRiMoLeftovers(search: string, enabled: boolean) {
+  return useQuery({
+    queryKey: ['ri', 'mo-leftovers', search],
+    enabled,
+    queryFn: async () => (await api.get<{ data: RiMoLeftover[] }>('/api/ri/mo-leftovers', { params: { search: search || undefined } })).data.data,
+  })
 }
 
 export function useRiList(params: {
@@ -85,7 +105,8 @@ export function useRiVendorOptions() {
 }
 
 /** Payload untuk membuat RI manual (penerimaan barang yang tidak lewat Accurate). */
-export interface RiCreatePayload {
+export interface RiCreatePayload extends CountPayload {
+  client_key?: string
   /** confirmed: not the same as a recent look-alike (App\Support\DuplicateGuard) */
   allow_duplicate?: boolean
   divisi: 'NA' | 'ATK' | 'NV'
@@ -107,6 +128,8 @@ export interface RiCreatePayload {
   sumber: RiSource
   /** BEKAS: the used goods coming back (Tracking Pengembalian Bekas row) */
   used_return_row_id?: number | null
+  /** MO: the leftover material of the MO coming back (the quantity is what really came back) */
+  mrp_leftover_id?: number | null
   /** 1 to 3 proof photos (JPEG data URLs) */
   photos: string[]
 }
@@ -164,7 +187,7 @@ export interface RiPoLine {
   qty: number
   received: number
   remaining: number
-  unit_price: number
+  unit_price: number | null
 }
 
 /** Used goods still to come back (Tracking Pengembalian Bekas, no RI yet) — the "Pengembalian bekas" picker. */
@@ -197,13 +220,48 @@ export interface RiPoOrder {
   date: string | null
   vendor: string | null
   status: string
-  lines: { id: number; kode_barang: string | null; deskripsi: string; satuan: string | null; no_ppb: string | null; vendor?: string | null; qty: number; received: number; remaining: number; unit_price: number
-    /** one of this line's unit makes this many of the item's own unit in stock */
-    unit_ratio: number; base_unit: string | null
-    /** no ratio to the item's own unit yet: it cannot be received until there is one */
-    unit_problem: string | null
+  lines: ({ id: number; kode_barang: string | null; deskripsi: string; satuan: string | null; no_ppb: string | null; vendor?: string | null; qty: number; received: number; remaining: number; unit_price: number | null
+    item_id?: number | null
+    /** what was requested, in the item's own unit, when the PO orders it in another */
+    requested_base_qty?: number | null
     /** the item is tracked by serial number (Master Barang): "Has SN" starts ticked */
-    manage_sn?: boolean }[]
+    manage_sn?: boolean } & LineConversion)[]
+}
+
+/** FIXED: a ratio. VARIABLE: counted at every receipt. UNKNOWN: no ratio known, counted by hand. */
+export type ConversionMode = 'FIXED' | 'VARIABLE' | 'UNKNOWN'
+
+/** What the counted receipts of an item made of one purchase unit: reference only. */
+export interface ConversionHistory {
+  unit: string; base_unit: string | null; receipts: number; average: number | null; min: number | null; max: number | null; latest: number | null; latest_at: string | null
+  mode?: ConversionMode
+  trend: { ri_id: number; no_ri: string | null; date: string | null; qty: number; stock_qty: number; ratio: number; vendor: string | null; mode: string }[]
+}
+
+/** How a received line becomes stock. */
+export interface LineConversion {
+  mode?: ConversionMode
+  /** FIXED only: one unit makes this many of the item's own unit */
+  unit_ratio: number | null
+  base_unit: string | null
+  stock_unit?: string | null
+  unit_problem: string | null
+  variable?: boolean
+  history?: Omit<ConversionHistory, 'trend'> | null
+  warn_pct?: number
+  warn_min_receipts?: number
+}
+
+export function useConversionHistory(itemId: number, unit: string) {
+  return useQuery({ queryKey: ['ri', 'conversion-history', itemId, unit], queryFn: async () => (await api.get<{ data: ConversionHistory }>(`/api/items/${itemId}/conversion-history`, { params: { unit } })).data.data })
+}
+
+/** The conversion of an item and a unit typed on a manual receipt; null when there is nothing to convert. */
+export function useTypedConversion(code: string, unit: string, enabled: boolean) {
+  return useQuery({
+    queryKey: ['ri', 'conversion', code, unit], enabled: enabled && code.length >= 2 && unit.length >= 1,
+    queryFn: async () => (await api.get<{ data: (LineConversion & { item_id: number; unit: string }) | null }>('/api/ri/conversion', { params: { code, unit } })).data.data,
+  })
 }
 
 export function useRiPoOrders(search: string, enabled: boolean) {
@@ -214,6 +272,8 @@ export function useRiPoOrders(search: string, enabled: boolean) {
   })
 }
 
+export interface CountPayload { qty_counted?: number; count_manually?: boolean; conversion_note?: string | null; packages?: { qty: number; counted: number; note: string | null }[] }
+
 /** One RI for the goods of a PO that arrived: per line how much came (part is fine), photos and documents. */
 export interface RiFromPoPayload {
   purchase_order_id: number
@@ -223,7 +283,10 @@ export interface RiFromPoPayload {
   tgl_ri?: string | null
   keterangan?: string | null
   /** each item received with its own proof photos (1 to 3) */
-  lines: { purchase_order_item_id: number; qty: number; serials?: string[]; photos: string[] }[]
+  /** the count: how many of the item's own unit (what goes to stock), per package when it was counted so */
+  lines: ({ purchase_order_item_id: number; qty: number; serials?: string[]; photos: string[] } & CountPayload)[]
+  /** the form's own key: sent twice, received once */
+  client_key?: string
   documents?: { data: string; name: string }[]
   allow_duplicate?: boolean
 }

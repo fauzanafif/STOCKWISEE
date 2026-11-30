@@ -59,6 +59,15 @@ export interface AccurateCategoryBranch {
 
 /** Kombinasi Kategori Anak 1/2/3 yang benar-benar ada di data (hasil sync Accurate) — dipakai untuk membangun filter bertingkat di Master Barang. Kategori Induk ikut disertakan per baris tapi diperlakukan sebagai filter independen (bukan bagian tingkatan anak_1/2/3), lihat accurate_category_induk. */
 /** The fixed choices of the item form: Kategori Induk / Anak 1 / 2 / 3 and UOM. */
+/** The other names of an item: the whole list is saved. */
+export function useSaveItemNames() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: async ({ itemId, aliases }: { itemId: number; aliases: { id?: number; kind: string; name: string; vendor_id: number | null }[] }) => (await api.put(`/api/items/${itemId}/aliases`, { aliases })).data,
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['items'] }),
+  })
+}
+
 export function useItemOptions() {
   return useQuery({
     queryKey: ['items', 'options'],

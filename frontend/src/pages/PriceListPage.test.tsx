@@ -10,7 +10,7 @@ const cell = (id: number, price: number, status = 'ACTIVE', extra = {}) => ({ id
 const matrix = {
   vendors: [{ id: 1, name: 'PT Vendor A', code: null }, { id: 2, name: 'PT Vendor B', code: null }],
   rows: [
-    { item: { id: 10, code: 'BRG.6204', description: 'BEARING 6204', unit: 'PCS', category: null }, cells: { 1: cell(100, 25000), 2: cell(101, 23500) }, lowest_price_id: 101, price_count: 2 },
+    { item: { id: 10, code: 'BRG.6204', description: 'BEARING 6204', unit: 'PCS', category: null }, cells: { 1: cell(100, 25000, 'ACTIVE', { preferred: true }), 2: cell(101, 23500) }, lowest_price_id: 101, price_count: 2 },
     { item: { id: 11, code: 'REG.GAS', description: 'REGULATOR GAS', unit: 'PCS', category: null }, cells: { 2: cell(102, 85000, 'EXPIRED') }, lowest_price_id: null, price_count: 1 },
     { item: { id: 12, code: 'KBL.NYA', description: 'KABEL NYA', unit: 'MTR', category: null }, cells: {}, lowest_price_id: null, price_count: 0 },
   ],
@@ -47,6 +47,10 @@ describe('PriceListPage', () => {
     const bearing = screen.getByText('BRG.6204').closest('tr')!
     expect(within(bearing).getByText('Rp25.000')).toBeInTheDocument()
     expect(within(bearing).getByText(/Lowest/)).toBeInTheDocument()
+    // green is the Direktur's pick, not the lowest price
+    expect(within(bearing).getByText('Pick').closest('button')).toBe(within(bearing).getByText('Rp25.000').closest('button'))
+    expect(within(bearing).getByText('Rp25.000').closest('button')).toHaveClass('bg-emerald-50')
+    expect(within(bearing).getByText('Rp23.500').closest('button')).not.toHaveClass('bg-emerald-50')
     expect(within(screen.getByText('REG.GAS').closest('tr')!).getByText(/Expired/)).toBeInTheDocument()
     const kabel = screen.getByText('KBL.NYA').closest('tr')!
     expect(within(kabel).getByText('No price yet')).toBeInTheDocument()

@@ -51,7 +51,8 @@ class AuthController extends Controller
             ])->status(429);
         }
 
-        $user = User::where('username', $login)->orWhere('email', $login)->first();
+        // upper / lower case does not matter, as it never did on MySQL (PostgreSQL compares exactly)
+        $user = User::whereRaw('LOWER(username) = ?', [mb_strtolower($login)])->orWhereRaw('LOWER(email) = ?', [mb_strtolower($login)])->first();
 
         if (! $user || ! Hash::check((string) $request->string('password'), $user->password)) {
             ActivityLogger::record('LOGIN_FAILED', $request, ['user' => $user, 'user_name' => mb_substr($login, 0, 120), 'module' => 'Auth', 'description' => 'Login gagal: username/password salah', 'status' => 422]);

@@ -85,7 +85,7 @@ class ImportantRequestTest extends TestCase
         $draft = $this->create(['attachments' => [$this->upload('referensi.pdf', self::PDF)]]);
         $id = $draft['id'];
         $this->assertSame(['DRAFT', 1, true], [$draft['status'], count($draft['attachments']), $draft['requires_approval']]);
-        $this->assertMatchesRegularExpression('#^IMP/\d{2}/[IVX]+/001$#', $draft['number']);
+        $this->assertMatchesRegularExpression('#^IMP/[IVX]+/\d{2}/001$#', $draft['number']);
         $this->as($this->finance)->getJson("/api/important-requests/{$id}")->assertForbidden(); // a draft is only its maker's
 
         $this->as($this->boss)->postJson("/api/important-requests/{$id}/send")->assertOk()->assertJsonPath('data.status', 'DITUGASKAN');
@@ -218,6 +218,18 @@ class ImportantRequestTest extends TestCase
         $this->getJson('/api/important-requests/analytics')->assertForbidden();
         $this->as($this->boss)->getJson('/api/important-requests/analytics')->assertOk()->assertJsonStructure(['data' => ['completion_rate', 'by_divisi', 'workload', 'trend']]);
         $this->as($this->finance)->postJson('/api/important-requests', ['title' => 'x', 'description' => 'y'])->assertForbidden();
+    }
+
+    public function test_a_discussion_shows_on_every_line_of_its_document(): void
+    {
+        $row = fn (string $code) => DB::table('ppb')->insertGetId(['no_ppb' => 'PPB/DISC/1', 'tgl_ppb' => now()->toDateString(), 'kode_barang' => $code, 'deskripsi_barang' => $code, 'kuantitas' => 1, 'created_at' => now(), 'updated_at' => now()]);
+        [$first, $second] = [$row('A'), $row('B')];
+        $this->as($this->boss);
+        $made = $this->postJson('/api/important-requests', ['title' => 'Bahas PPB', 'description' => 'x', 'ref_type' => 'purchase_request', 'ref_id' => $second])->assertCreated()->json('data');
+        $this->assertSame($first, $made['ref']['id']);
+        foreach ([$first, $second] as $id) {
+            $this->assertSame([$made['id']], array_column($this->getJson("/api/important-requests/by-document?type=purchase_request&id={$id}")->assertOk()->json('data'), 'id'));
+        }
     }
 
     public function test_any_transaction_can_be_taken_to_a_discussion_and_the_document_lists_its_topics(): void

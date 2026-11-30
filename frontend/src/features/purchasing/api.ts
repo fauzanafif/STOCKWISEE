@@ -18,10 +18,18 @@ export interface PoLine {
   /** frozen as ordered, and the item's Base UOM when it differs */
   unit_ratio?: number | null
   base_unit?: string | null
+  /** the content of the ordered unit varies: counted at receipt */
+  variable?: boolean
+  /** what was requested, in the item's own unit, when the PO orders it in another */
+  requested_base_qty?: number | null
   unit_price: number
   line_total: number
   qty_received: number
   line_status: string
+  /** the last 3 updates of this vendor's price in the Purchase Information, newest first */
+  price_updates?: { price: number; unit: string | null; at: string | null; by: string | null; note: string | null }[]
+  /** the last 3 prices the item was bought at (other POs, any vendor), newest first */
+  price_history?: { po: string; date: string | null; vendor: string | null; unit_price: number; unit?: string | null }[]
   /** STOCKWISE PO: this line against the Direktur's vendor pick */
   director_pick?: { status: 'PILIHAN' | 'BUKAN'; vendor: string | null; unit_price: number | null } | null
   /** Accurate's own PODET.REQID/REQSEQ chain — the PPB (mirror) line this PO line was raised from, if any. */
@@ -39,6 +47,11 @@ export interface PurchaseOrder {
   vendor?: { id: number; name: string } | null
   /** every vendor of its items */
   vendors?: { id: number; name: string }[]
+  /** kept on the PO: the supplier's address and where the goods are sent to */
+  supplier_address?: string | null
+  ship_to_name?: string | null
+  ship_to_address?: string | null
+  ship_to_ready?: boolean
   items_count?: number
   total: number
   expected_date?: string | null
@@ -141,31 +154,50 @@ export function usePoDivisiOptions() {
   })
 }
 
-/** Payload untuk membuat PO manual (header + banyak baris barang). */
-export interface PoCreateLine {
-  item_id?: number | null
-  description_raw: string
-  qty: number
-  unit_id?: number | null
-  unit_price: number
-}
-
-export interface PoCreatePayload {
-  /** confirmed: not the same as a recent look-alike (App\Support\DuplicateGuard) */
-  allow_duplicate?: boolean
+/** The head of a new PO: one supplier, with its address and the ship-to (kept on the PO as they are now). */
+export interface PoHeadPayload {
   vendor_id: number
-  site_id: number
+  site_id: number | null
   date: string
   expected_date?: string | null
   notes?: string | null
-  items: PoCreateLine[]
+  supplier_address?: string | null
+  ship_to_name?: string | null
+  ship_to_address?: string | null
+  save_supplier_address?: boolean
+}
+
+/** A supplier the Director picked in the Purchase Information: `waiting` = approved requested items it is the pick of. */
+export interface PoSupplier { id: number; name: string; code: string | null; address: string | null; phone: string | null; email: string | null; items: number; waiting: number }
+
+export function usePoSuppliers() {
+  return useQuery({
+    queryKey: ['po-draft-lines', 'suppliers'],
+    queryFn: async () => (await api.get<{ data: PoSupplier[]; meta: { places: { key: string; name: string; address: string | null; site_id: number | null }[]; ship_to_ready: boolean } }>('/api/po-suppliers')).data,
+  })
+}
+
+/** What can be ordered from a supplier, at the Purchase Information price. */
+export function usePoSupplierItems(vendorId: number | null) {
+  return useQuery({
+    queryKey: ['po-draft-lines', 'suppliers', vendorId],
+    enabled: vendorId != null,
+    queryFn: async () => (await api.get<{ data: { item_id: number; code: string; description: string; price: number; unit: string | null; stock_unit: string | null; variable: boolean; updates: import('@/components/purchasing/LastUpdate').PriceUpdate[] }[] }>(`/api/po-suppliers/${vendorId}/items`)).data.data,
+  })
+}
+
+/** Items ordered directly: the vendor, unit and price are the Director's pick in the Purchase Information. */
+export interface PoCreatePayload extends PoHeadPayload {
+  /** confirmed: not the same as a recent look-alike (App\\Support\\DuplicateGuard) */
+  allow_duplicate?: boolean
+  items: { item_id: number; qty: number }[]
 }
 
 export function useCreatePo() {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: async (payload: PoCreatePayload) => (await api.post<{ data: PurchaseOrder }>('/api/purchase-orders', payload)).data.data,
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['purchase-orders'] }),
+    mutationFn: async (payload: PoCreatePayload) => (await api.post<{ data: { id: number; number: string; vendor_id: number; total: number; lines: number }[] }>('/api/purchase-orders', payload)).data.data,
+    onSuccess: () => { void qc.invalidateQueries({ queryKey: ['purchase-orders'] }); void qc.invalidateQueries({ queryKey: ['po-draft-lines'] }) },
   })
 }
 
@@ -199,8 +231,9 @@ export interface Vendor {
   needs_review: boolean
 }
 
-export function useVendors(params: { search?: string; limit?: number; is_active?: string } = {}) {
+export function useVendors(params: { search?: string; limit?: number; is_active?: string } = {}, enabled = true) {
   return useQuery({
+    enabled,
     queryKey: ['vendors', params],
     queryFn: async () => (await api.get<{ data: Vendor[] }>('/api/vendors', { params })).data.data,
   })
@@ -241,7 +274,7 @@ export async function openPoProof(id: number) {
 export function useCompletePo(id: number) {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: async (body: { vendor_id: number | null; expected_date?: string | null; notes?: string | null; lines: { id: number; qty: number; unit_price: number; vendor_id?: number | null }[] }) =>
+    mutationFn: async (body: { vendor_id: number | null; expected_date?: string | null; notes?: string | null; supplier_address?: string | null; ship_to_name?: string | null; ship_to_address?: string | null; lines: { id: number; qty: number; unit_price: number; vendor_id?: number | null }[]; removed_line_ids?: number[] }) =>
       (await api.put<{ data: PurchaseOrder }>(`/api/purchase-orders/${id}/complete`, body)).data.data,
     meta: { successMessage: 'PO submitted to the Director.' },
     onSuccess: () => qc.invalidateQueries({ queryKey: ['purchase-orders'] }),

@@ -5,7 +5,6 @@ import { useSyncStatus } from '@/features/sync/api'
 import { cn } from '@/lib/utils'
 
 /** When the Sync Agent pulls Accurate data (Task Scheduler on the server) — one place to keep it right. */
-export const SYNC_SCHEDULE = '12:10 & 20:40'
 
 /** the status dot of the chip (full class names: Tailwind keeps only what it can read) */
 const DOT: Record<string, string> = { SUCCESS: 'bg-emerald-500', PARTIAL: 'bg-amber-500', FAILED: 'bg-red-500', RUNNING: 'bg-primary' }
@@ -29,7 +28,7 @@ export function AccurateDataNote({ className }: { className?: string }) {
   const s = sync ? LABEL[sync.status] : undefined
 
   const at = sync ? new Date(sync.finished_at ?? sync.started_at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : null
-  const tip = `Data dari Accurate (hanya-baca), diperbarui otomatis jam ${SYNC_SCHEDULE}${at ? ` · terakhir ${at}${s ? ` (${s.text})` : ''}` : ''}`
+  const tip = `Data dari Accurate (hanya-baca, arsip: sync Accurate sudah dihentikan)${at ? ` · terakhir ${at}${s ? ` (${s.text})` : ''}` : ''}`
   const chip = (
     <>
       <CloudCog className="size-3.5 shrink-0" />

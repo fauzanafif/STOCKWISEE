@@ -5,7 +5,7 @@ namespace Tests\Feature\Auth;
 use App\Models\User;
 use Database\Seeders\RbacSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Illuminate\Http\Middleware\TrustProxies;
+use App\Http\Middleware\TrustProxies; // the one bootstrap/app.php puts in place of Laravel's
 use Illuminate\Http\Request;
 use Tests\TestCase;
 

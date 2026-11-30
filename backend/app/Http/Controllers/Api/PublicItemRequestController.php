@@ -36,7 +36,9 @@ class PublicItemRequestController extends Controller
     {
         $link = $this->link($token);
 
-        return response()->json(['data' => ['label' => $link->label, 'is_active' => $link->is_active, 'form' => ItemRequestForms::describe($link->form_type ?? 'UMUM')]]);
+        return response()->json(['data' => ['label' => $link->label, 'is_active' => $link->is_active, 'form' => ItemRequestForms::describe($link->form_type ?? 'UMUM'),
+            // a Sales Order link sends nothing once quotations exist (the customer gets a Quotation Link)
+            'so_retired' => $link->form_type === 'SO' && \App\Models\SalesQuotation::ready()]]);
     }
 
     /**
@@ -57,7 +59,8 @@ class PublicItemRequestController extends Controller
             $minutes = (int) ceil(RateLimiter::availableIn($lockKey) / 60);
             throw ValidationException::withMessages(['username' => ["Terlalu banyak percobaan yang gagal. Coba lagi dalam {$minutes} menit."]])->status(429);
         }
-        $user = User::where('username', $login)->orWhere('email', $login)->first();
+        // upper / lower case does not matter, as it never did on MySQL (PostgreSQL compares exactly)
+        $user = User::whereRaw('LOWER(username) = ?', [mb_strtolower($login)])->orWhereRaw('LOWER(email) = ?', [mb_strtolower($login)])->first();
         if (! $user || ! Hash::check($data['password'], $user->password)) {
             if (RateLimiter::hit($failedKey, 15 * 60) >= 5) {
                 RateLimiter::clear($failedKey);
@@ -69,8 +72,8 @@ class PublicItemRequestController extends Controller
         if (! $user->is_active) {
             throw ValidationException::withMessages(['username' => ['Akun dinonaktifkan. Hubungi administrator.']]);
         }
-        if (! $user->hasPermission('item_request.create')) {
-            throw ValidationException::withMessages(['username' => ['Akun ini belum punya akses Request Barang. Hubungi administrator.']])->status(403);
+        if (! $user->hasPermission(ItemRequestForms::permission($link->form_type))) {
+            throw ValidationException::withMessages(['username' => [$link->form_type === 'SO' ? 'Akun ini belum punya akses Sales Order. Hubungi administrator.' : 'Akun ini belum punya akses Request Barang. Hubungi administrator.']])->status(403);
         }
 
         return response()->json(['data' => [
@@ -107,7 +110,7 @@ class PublicItemRequestController extends Controller
         }
         abort_unless(is_array($payload) && ($payload['l'] ?? null) === $link->id && ($payload['e'] ?? 0) > now()->timestamp, 419, 'Sesi habis. Masuk lagi dengan nama pengguna & password.');
         $user = User::find($payload['u'] ?? 0);
-        abort_unless($user && $user->is_active && $user->hasPermission('item_request.create'), 419, 'Sesi habis. Masuk lagi dengan nama pengguna & password.');
+        abort_unless($user && $user->is_active && $user->hasPermission(ItemRequestForms::permission($link->form_type)), 419, 'Sesi habis. Masuk lagi dengan nama pengguna & password.');
 
         return $user;
     }
@@ -139,12 +142,14 @@ class PublicItemRequestController extends Controller
         // honeypot: a field people never see — bots fill it in
         abort_if(filled($request->input('website')), 422, 'Permintaan ditolak.');
         $user = $this->sessionUser($request->string('session')->value() ?: null, $link);
+        abort_if($link->form_type === 'SO', 422, 'Link ini untuk Sales Order.');
 
         $data = $request->validate([
             'requester_contact' => ['nullable', 'string', 'max:60'],
             'form_detail' => ['nullable', 'string', 'max:200'],
             'divisi' => ['nullable', 'string', 'max:100'],
-            'needed_date' => ['nullable', 'date'],
+            // when it is needed: always asked (the warehouse and purchasing plan by it)
+            'needed_date' => ['required', 'date'],
             'note' => ['nullable', 'string', 'max:2000'],
             'lines' => ['required', 'array', 'min:1', 'max:30'],
             'lines.*.deskripsi_barang' => ['required', 'string', 'max:400'],
@@ -179,6 +184,77 @@ class PublicItemRequestController extends Controller
         $link->forceFill(['last_used_at' => now()])->saveQuietly();
 
         return response()->json(['data' => ['number' => $made->number, 'track_token' => $made->track_token]], 201);
+    }
+
+    /** POST {token}/customers {session} — the active customers, for the Sales Order form of the link. */
+    public function customers(Request $request, string $token): JsonResponse
+    {
+        $this->soLink($request, $token);
+
+        return response()->json(['data' => \App\Models\Customer::where('is_active', true)->orderBy('name')->limit(2000)->get(['id', 'name', 'code', 'address'])]);
+    }
+
+    /** POST {token}/items {session, search} — items of the master that look like what is typed (a suggestion, optional). */
+    public function items(Request $request, string $token): JsonResponse
+    {
+        $this->soLink($request, $token);
+        $search = trim((string) $request->input('search', ''));
+        if (mb_strlen($search) < 2) {
+            return response()->json(['data' => []]);
+        }
+        $q = \App\Models\Item::query()->with('unit:id,code')->where('is_active', true);
+        foreach (preg_split('/\s+/', $search) as $w) {
+            $q->where(fn ($x) => $x->where('code', 'like', "%{$w}%")->orWhere('description', 'like', "%{$w}%"));
+        }
+
+        return response()->json(['data' => $q->orderBy('code')->limit(8)->get()->map(fn ($i) => ['id' => $i->id, 'code' => $i->code, 'description' => $i->description, 'unit' => $i->unit?->code])]);
+    }
+
+    /**
+     * POST {token}/sales-order — the Sales Order of whoever signed in: the items typed freely (or a suggestion picked),
+     * no price; it goes to the Manager's approval at once, like "Send to approval" in the app.
+     */
+    public function salesOrder(Request $request, string $token): JsonResponse
+    {
+        // Sales Orders are made from quotations the Direktur approved; the customer answers a Quotation Link instead
+        abort_if(\App\Models\SalesQuotation::ready(), 410, 'Form Sales Order sudah tidak dipakai. Sales Order dibuat dari Sales Quotation yang disetujui Direktur; pelanggan menerima Quotation Link.');
+        [$link, $user] = $this->soLink($request, $token);
+        abort_if(filled($request->input('website')), 422, 'Permintaan ditolak.');
+        $data = $request->validate([
+            'customer_id' => ['required', 'integer'],
+            'customer_po' => ['nullable', 'string', 'max:60'],
+            'delivery_date' => ['nullable', 'date'],
+            'delivery_address' => ['nullable', 'string', 'max:255'],
+            // how the goods reach the customer: always asked (the warehouse goes by it at the handover)
+            'delivery_method' => [\App\Services\SalesOrderService::deliveryMethodReady() ? 'required' : 'nullable', \Illuminate\Validation\Rule::in(array_keys(\App\Services\SalesOrderService::DELIVERY_METHODS))],
+            'delivery_note' => ['nullable', 'string', 'max:150'],
+            'notes' => ['nullable', 'string', 'max:2000'],
+            'lines' => ['required', 'array', 'min:1', 'max:100'],
+            'lines.*.item_id' => ['nullable', 'integer'],
+            'lines.*.description' => ['nullable', 'string', 'max:400'],
+            'lines.*.qty' => ['required'],
+            'lines.*.unit' => ['nullable', 'string', 'max:20'],
+            'lines.*.note' => ['nullable', 'string', 'max:255'],
+        ], ['customer_id.required' => 'Pilih pelanggan.', 'lines.required' => 'Tambahkan minimal satu barang.']);
+        $service = app(\App\Services\SalesOrderService::class);
+        $order = \Illuminate\Support\Facades\DB::transaction(function () use ($service, $user, $data) {
+            $order = $service->create($user, $data + ['order_date' => now()->toDateString(), 'ppn_rate' => 0]);
+
+            return $service->submit($order, $user, null);
+        });
+        $link->forceFill(['last_used_at' => now()])->saveQuietly();
+
+        return response()->json(['data' => ['number' => $order->number, 'id' => $order->id, 'status' => $order->status]], 201);
+    }
+
+    /** @return array{0: ItemRequestLink, 1: User} an open Sales Order link and who signed in to it */
+    private function soLink(Request $request, string $token): array
+    {
+        $link = $this->link($token);
+        abort_unless($link->is_active, 403, 'Form ini sedang ditutup.');
+        abort_unless($link->form_type === 'SO', 404);
+
+        return [$link, $this->sessionUser($request->string('session')->value() ?: null, $link)];
     }
 
     /** GET /api/public/request-status?tokens=a,b,c — status of the requests whose track tokens the requester holds. */

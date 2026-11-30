@@ -6,7 +6,8 @@ export interface DraftSummary {
   id: number
   number: string
   note: string | null
-  status: 'DRAFT' | 'DONE'
+  /** DRAFT with Purchasing · WAITING for the Direktur's pick · DONE approved (in the Purchase Information) */
+  status: 'DRAFT' | 'WAITING' | 'DONE'
   created_by: string | null
   created_at: string | null
   updated_at: string | null
@@ -14,12 +15,32 @@ export interface DraftSummary {
   done_at: string | null
   /** the note given at Set Harga */
   done_note?: string | null
+  submitted_by?: string | null
+  submitted_at?: string | null
+  /** the Direktur's note when the draft was sent back */
+  return_note?: string | null
   items_count: number | null
   vendors_count: number | null
   cells_count: number | null
 }
 
-export interface DraftItem { id: number; code: string; description: string; unit: string | null }
+export interface DraftItem {
+  id: number; code: string; description: string
+  /** open PIs it is in already (it may go into another one too) */
+  in_drafts?: string[]
+  /** what its prices are per: the purchase unit (the vendors' unit, e.g. KG), else the item's own */
+  unit: string | null
+  unit_id?: number | null
+  /** the item's own (stock) unit */
+  stock_unit?: string | null
+  stock_unit_id?: number | null
+  /** 1 purchase unit = ratio × the stock unit; null when the content varies (counted at every receipt) */
+  conversion?: 'FIXED' | 'VARIABLE' | 'UNKNOWN'
+  ratio?: number | null
+  variable?: boolean
+  /** the units a vendor may sell it in: a fixed ratio to the stock unit, or counted at receipt (ratio null) */
+  units?: { id: number; code: string; ratio: number | null; variable: boolean }[]
+}
 
 export interface Draft extends DraftSummary {
   items: DraftItem[]
@@ -27,6 +48,59 @@ export interface Draft extends DraftSummary {
   vendors: { id: number; name: string; code: string | null; price_type: 'EXCL' | 'NETT'; ppn_rate: number; vendor_ref: string | null }[]
   /** "itemId:vendorId" → price */
   cells: Record<string, number>
+  /** "itemId:vendorId" → the vendor's own unit of that crossing (else the item's unit) */
+  cell_units?: Record<string, number>
+  cell_units_ready?: boolean
+  /** "itemId:vendorId" → 1 vendor unit = this many stock units, as the vendor says it (no fixed conversion yet) */
+  cell_ratios?: Record<string, number>
+  cell_ratios_ready?: boolean
+  /** the Direktur's pick: item id → vendor id */
+  chosen: Record<string, number>
+  /** "itemId:vendorId" → the vendor's last price updates, newest first */
+  updates?: Record<string, import('@/components/purchasing/LastUpdate').PriceUpdate[]>
+  /** "itemId:vendorId" → the note of that crossing (with or without a price) */
+  notes?: Record<string, string>
+  /** false until the notes migration has run */
+  notes_ready?: boolean
+}
+
+/** What is paid: the price plus its PPN (a nett price has none on top). */
+export const paidPrice = (v: Pick<Draft['vendors'][number], 'price_type' | 'ppn_rate'>, price: number) => (v.price_type === 'NETT' ? price : price * (1 + v.ppn_rate / 100))
+
+/** The cheapest vendor of an item by what is paid (null when fewer than two priced it). */
+/** The unit of one crossing (the vendor's own, else the item's) and its conversion to the stock unit. */
+export function cellUnit(d: Pick<Draft, 'items' | 'cell_units' | 'cell_ratios'>, itemId: number, vendorId: number, override?: number | null) {
+  const i = d.items.find((x) => x.id === itemId)!
+  const saved = d.cell_units?.[`${itemId}:${vendorId}`] ?? i.unit_id ?? i.stock_unit_id ?? null
+  const id = override ?? saved
+  const out = cellUnitOf(i, id)
+  // no fixed conversion: what the vendor stated for this crossing (it belongs to the unit saved with it)
+  const stated = d.cell_ratios?.[`${itemId}:${vendorId}`]
+  if (out.ratio == null && stated != null && id === saved) return { ...out, ratio: stated, conversion: 'STATED' }
+  return out
+}
+
+function cellUnitOf(i: DraftItem, id: number | null) {
+  const u = i.units?.find((x) => x.id === id)
+  const own = id === i.unit_id
+  const isStock = id != null && id === i.stock_unit_id
+  return {
+    code: i.unit, unit_id: id, stock_unit: i.stock_unit, stock_unit_id: i.stock_unit_id, ...(own ? { unit: i.unit, ratio: i.ratio, conversion: i.conversion } : {}),
+    ...(u && !own ? { unit: u.code, ratio: u.ratio, conversion: u.variable ? 'VARIABLE' : 'FIXED' } : {}),
+    ...(isStock ? { ratio: 1, conversion: 'FIXED' } : {}),
+  } as { unit: string | null; unit_id: number | null; stock_unit?: string | null; stock_unit_id?: number | null; ratio?: number | null; conversion?: string }
+}
+
+/** The cheapest by what is paid per stock unit (price + its PPN, over the vendor's unit ratio); a unit counted at receipt is not compared. */
+export function lowestVendor(d: Pick<Draft, 'vendors' | 'cells' | 'items' | 'cell_units' | 'cell_ratios'>, itemId: number): number | null {
+  const ps = d.vendors.flatMap((v) => {
+    const price = d.cells[`${itemId}:${v.id}`]
+    if (price == null) return []
+    const u = cellUnit(d, itemId, v.id)
+    const ratio = u.unit_id === u.stock_unit_id ? 1 : u.ratio
+    return ratio ? [{ v: v.id, paid: paidPrice(v, price) / ratio }] : []
+  })
+  return ps.length < 2 ? null : ps.reduce((a, b) => (b.paid < a.paid ? b : a)).v
 }
 
 const KEY = ['price-list', 'drafts']
@@ -57,6 +131,8 @@ export function useDraftActions(id?: number) {
   const qc = useQueryClient()
   const done = () => qc.invalidateQueries({ queryKey: KEY })
   const put = (d: Draft) => { qc.setQueryData([...KEY, d.id], d); void done() }
+  // the Approval module holds the drafts sent to the Direktur
+  const approvals = () => qc.invalidateQueries({ queryKey: ['item-requests', 'approvals'] })
   return {
     create: useMutation({
       mutationFn: async (body: { item_ids: number[]; vendor_ids: number[]; note?: string | null }) => (await api.post<{ data: Draft }>('/api/price-list/drafts', body)).data.data,
@@ -75,6 +151,13 @@ export function useDraftActions(id?: number) {
       mutationFn: async (itemId: number) => (await api.delete<{ data: Draft }>(`/api/price-list/drafts/${id}/items/${itemId}`)).data.data,
       onSuccess: put,
     }),
+    /** the unit an item is priced in (the vendors' unit); `estimate` is the ratio of a fixed one the item does not know yet */
+    setItemUnit: useMutation({
+      mutationFn: async ({ itemId, ...body }: { itemId: number; unit_id: number | null; estimate?: number | null }) =>
+        (await api.put<{ data: Draft }>(`/api/price-list/drafts/${id}/items/${itemId}/unit`, body)).data.data,
+      meta: { successMessage: false },
+      onSuccess: put,
+    }),
     removeVendor: useMutation({
       mutationFn: async (vendorId: number) => (await api.delete<{ data: Draft }>(`/api/price-list/drafts/${id}/vendors/${vendorId}`)).data.data,
       onSuccess: put,
@@ -85,14 +168,35 @@ export function useDraftActions(id?: number) {
       meta: { successMessage: false },
       onSuccess: put,
     }),
-    setCell: useMutation({
-      mutationFn: async (body: { item_id: number; vendor_id: number; price: number | null }) => (await api.put(`/api/price-list/drafts/${id}/cells`, body)).data,
+    setNote: useMutation({
+      mutationFn: async (body: { item_id: number; vendor_id: number; note: string | null }) => (await api.put(`/api/price-list/drafts/${id}/notes`, body)).data,
       onSuccess: () => qc.invalidateQueries({ queryKey: [...KEY, id] }),
     }),
-    finish: useMutation({
-      mutationFn: async (note?: string | null) => (await api.post<{ data: Draft }>(`/api/price-list/drafts/${id}/finish`, { note: note || null })).data.data,
-      meta: { successMessage: 'Prices set in the Purchase Information.' },
-      onSuccess: (d) => { put(d); void qc.invalidateQueries({ queryKey: ['price-list'] }) },
+    setCell: useMutation({
+      mutationFn: async (body: { item_id: number; vendor_id: number; price: number | null; unit_id?: number | null; ratio?: number | null }) => (await api.put(`/api/price-list/drafts/${id}/cells`, body)).data,
+      onSuccess: () => qc.invalidateQueries({ queryKey: [...KEY, id] }),
+    }),
+    /** Purchasing → the Direktur */
+    submit: useMutation({
+      mutationFn: async (note?: string | null) => (await api.post<{ data: Draft }>(`/api/price-list/drafts/${id}/submit`, { note: note || null })).data.data,
+      meta: { successMessage: 'Sent to the Direktur.' },
+      onSuccess: (d) => { put(d); void approvals() },
+    }),
+    /** the Direktur picks the vendor of an item */
+    choose: useMutation({
+      mutationFn: async (body: { item_id: number; vendor_id: number }) => (await api.put<{ data: Draft }>(`/api/price-list/drafts/${id}/choice`, body)).data.data,
+      meta: { successMessage: false },
+      onSuccess: put,
+    }),
+    approve: useMutation({
+      mutationFn: async (note?: string | null) => (await api.post<{ data: Draft }>(`/api/price-list/drafts/${id}/approve`, { note: note || null })).data.data,
+      meta: { successMessage: 'Approved: prices set in the Purchase Information.' },
+      onSuccess: (d) => { put(d); void qc.invalidateQueries({ queryKey: ['price-list'] }); void approvals() },
+    }),
+    sendBack: useMutation({
+      mutationFn: async (note: string) => (await api.post<{ data: Draft }>(`/api/price-list/drafts/${id}/return`, { note })).data.data,
+      meta: { successMessage: 'Returned to Purchasing.' },
+      onSuccess: (d) => { put(d); void approvals() },
     }),
     remove: useMutation({
       mutationFn: async () => (await api.delete(`/api/price-list/drafts/${id}`)).data,

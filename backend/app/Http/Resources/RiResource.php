@@ -42,7 +42,14 @@ class RiResource extends JsonResource
             // stock took kuantitas × unit_ratio of base_satuan
             'unit_ratio' => (float) ($this->unit_ratio ?? 1),
             'base_satuan' => $this->base_satuan,
-            'harga_satuan' => $this->harga_satuan,
+            // exactly what the ledger took (null: a row from before, quantity × ratio), and how it was found
+            'stock_qty' => isset($this->stock_qty) ? (float) $this->stock_qty : null,
+            'conversion_mode' => $this->conversion_mode, 'conversion_note' => $this->conversion_note,
+            'recorded_by' => $this->when($request->routeIs('api.ri.show'), fn () => $this->created_by ? ['name' => \App\Models\User::whereKey($this->created_by)->value('name'), 'at' => $this->created_at?->toIso8601String()] : null),
+            'packages' => $this->when($request->routeIs('api.ri.show') && \App\Services\ReceiptConversion::ready(), fn () => $this->resource->packages()->get(['seq', 'qty', 'counted', 'note'])->map(fn ($p) => ['seq' => $p->seq, 'qty' => (float) $p->qty, 'counted' => (float) $p->counted, 'note' => $p->note])),
+            'item_id' => $this->when($request->routeIs('api.ri.show') && filled($this->kode_barang), fn () => \App\Models\Item::where('code', $this->kode_barang)->value('id')),
+            // the warehouse does not see prices
+            'harga_satuan' => \App\Support\Prices::purchase($request->user()) ? $this->harga_satuan : null,
             'pemeriksa' => $this->pemeriksa,
             // template "RI [A5]"
             'no_surat_jalan' => $this->no_surat_jalan,
@@ -63,11 +70,14 @@ class RiResource extends JsonResource
                 ->orderBy('slot')->get(['slot', 'file_name', 'mime'])),
             // every line of the same RI document (detail)
             'lines' => $this->when($request->routeIs('api.ri.show') && $this->no_ri, function () {
-                $rows = Ri::where('no_ri', $this->no_ri)->orderBy('id')->get(['id', 'kode_barang', 'deskripsi_barang', 'kuantitas', 'satuan', 'unit_ratio', 'base_satuan', 'harga_satuan', 'no_seri', 'no_po', 'no_ppb', 'vendor']);
+                $rows = Ri::where('no_ri', $this->no_ri)->orderBy('id')->get(['id', 'kode_barang', 'deskripsi_barang', 'kuantitas', 'satuan', 'unit_ratio', 'base_satuan', 'harga_satuan', 'no_seri', 'no_po', 'no_ppb', 'vendor',
+                    ...(\App\Services\ReceiptConversion::ready() ? ['stock_qty', 'conversion_mode', 'conversion_note'] : [])]);
                 // each item's own proof photos
                 $photos = \App\Models\TrackingPhoto::where('entity', 'ri')->whereIn('entity_id', $rows->pluck('id'))->orderBy('slot')->get(['entity_id', 'slot'])->groupBy('entity_id');
 
-                return $rows->map(fn ($r) => $r->toArray() + ['photos' => ($photos[$r->id] ?? collect())->pluck('slot')->values()]);
+                $hidden = \App\Support\Prices::purchase(request()->user()) ? [] : ['harga_satuan' => null];
+
+                return $rows->map(fn ($r) => $hidden + $r->toArray() + ['photos' => ($photos[$r->id] ?? collect())->pluck('slot')->values()]);
             }),
             'created_at' => $this->created_at,
             'updated_at' => $this->updated_at,

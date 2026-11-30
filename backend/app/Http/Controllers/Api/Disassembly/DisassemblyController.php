@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api\Disassembly;
 
 use App\Http\Controllers\Controller;
+use App\Models\DisassemblyComponent;
 use App\Models\DisassemblyEntry;
 use App\Models\DisassemblyOrder;
 use App\Models\Item;
@@ -40,11 +41,11 @@ class DisassemblyController extends Controller
         if ($request->boolean('not_in_accurate')) {
             $q->where('status', 'DONE')->whereNotNull('posting_batch')->whereNull('accurate_recorded_at');
         }
-        if ($s = $request->string('search')->trim()->value()) {
+        foreach (\App\Support\LooseSearch::words($request->string('search')->value()) as $s) {
             $q->where(fn ($w) => $w->where('number', 'like', "%{$s}%")->orWhere('product_code', 'like', "%{$s}%")
                 ->orWhere('product_name', 'like', "%{$s}%")->orWhere('bom_code', 'like', "%{$s}%"));
         }
-        $q->orderByRaw("CASE status WHEN 'TO_CLOSE' THEN 0 WHEN 'IN_PROGRESS' THEN 1 WHEN 'CONFIRMED' THEN 2 WHEN 'DRAFT' THEN 3 ELSE 4 END")->orderByDesc('id');
+        $q->orderByRaw("CASE status WHEN 'TO_CLOSE' THEN 0 WHEN 'IN_PROGRESS' THEN 1 WHEN 'WAITING' THEN 2 WHEN 'CONFIRMED' THEN 2 WHEN 'DRAFT' THEN 3 ELSE 4 END")->orderByDesc('id');
         $page = $q->paginate(min(max((int) $request->integer('per_page', 20), 1), 100));
 
         return response()->json([
@@ -108,6 +109,7 @@ class DisassemblyController extends Controller
                 'id' => $a->id, 'action' => $a->action, 'from' => $a->from_status, 'to' => $a->to_status, 'note' => $a->note,
                 'user_name' => $a->user_name, 'at' => $a->created_at ? Carbon::parse($a->created_at)->toIso8601String() : null,
             ]),
+            'approval' => DisassemblyService::approvalInfo($o, request()->user()),
             'transitions' => DisassemblyService::TRANSITIONS[$o->status] ?? [],
             'gate' => ['requests' => app(\App\Services\WarehouseGate::class)->requests('DSA', $o->id),
                 'receipts' => app(\App\Services\WarehouseGate::class)->receipts('DSA', $o->id), 'posts_stock' => (bool) $o->posting_batch],
@@ -123,16 +125,48 @@ class DisassemblyController extends Controller
 
     public function update(Request $request, DisassemblyOrder $order): JsonResponse
     {
+        $this->assertOwn($request, $order);
+
+        return $this->show($this->service->update($order, $request->user(), $this->input($request, false)));
+    }
+
+    private function assertOwn(Request $request, DisassemblyOrder $order): void
+    {
         $user = $request->user();
         abort_unless(in_array((int) $user->id, [(int) $order->created_by, (int) $order->responsible_id], true) || $user->hasPermission('disassembly.confirm'), 403,
             'Hanya pembuat, penanggung jawab, atau pemegang izin konfirmasi yang bisa mengubah dokumen ini.');
-
-        return $this->show($this->service->update($order, $user, $this->input($request, false)));
     }
 
     public function confirm(Request $request, DisassemblyOrder $order): JsonResponse
     {
-        return $this->show($this->service->confirm($order, $request->user()));
+        $data = $request->validate(['note' => ['nullable', 'string', 'max:500']]);
+
+        return $this->show($this->service->confirm($order, $request->user(), $data['note'] ?? null));
+    }
+
+    /** POST /disassembly/orders/{id}/decide {action: APPROVE|RETURN, note} — the Manager, then the Direktur. */
+    public function decide(Request $request, DisassemblyOrder $order): JsonResponse
+    {
+        $data = $request->validate(['action' => ['required', Rule::in(['APPROVE', 'RETURN'])], 'note' => ['nullable', 'string', 'max:500']]);
+
+        return $this->show($this->service->decide($order, $request->user(), $data['action'] === 'APPROVE', $data['note'] ?? null));
+    }
+
+    /** POST /disassembly/orders/{id}/components {item_id, qty, note?} — a component added by hand (or its new total). */
+    public function addComponent(Request $request, DisassemblyOrder $order): JsonResponse
+    {
+        $this->assertOwn($request, $order);
+        $data = $request->validate(['item_id' => ['required', 'integer'], 'qty' => ['required'], 'note' => ['nullable', 'string', 'max:255']]);
+
+        return $this->show($this->service->addComponent($order, $request->user(), $data))->setStatusCode(201);
+    }
+
+    public function removeComponent(Request $request, DisassemblyOrder $order, DisassemblyComponent $component): JsonResponse
+    {
+        abort_unless((int) $component->disassembly_order_id === (int) $order->id, 404);
+        $this->assertOwn($request, $order);
+
+        return $this->show($this->service->removeComponent($order, $component, $request->user()));
     }
 
     public function start(Request $request, DisassemblyOrder $order): JsonResponse
@@ -236,6 +270,7 @@ class DisassemblyController extends Controller
         $waiting = [];
         $want = array_filter([
             $user->hasPermission('disassembly.confirm') ? 'DRAFT' : null,
+            $user->hasPermission('disassembly.approve_manager') || $user->hasPermission('disassembly.approve_director') ? 'WAITING' : null,
             $user->hasPermission('disassembly.record') ? 'CONFIRMED' : null,
             $user->hasPermission('disassembly.record') ? 'IN_PROGRESS' : null,
             $user->hasPermission('disassembly.validate') ? 'TO_CLOSE' : null,
@@ -270,7 +305,7 @@ class DisassemblyController extends Controller
         $q = DisassemblyOrder::query()->whereNotNull('done_at')->whereBetween('done_at', [$from, $to])->with(['components', 'sourceWarehouse:id,code,name']);
         $request->whenFilled('item_id', fn ($v) => $q->where(fn ($w) => $w->where('item_id', (int) $v)
             ->orWhereHas('components', fn ($c) => $c->where('item_id', (int) $v))));
-        if ($s = $request->string('search')->trim()->value()) {
+        foreach (\App\Support\LooseSearch::words($request->string('search')->value()) as $s) {
             $q->where(fn ($w) => $w->where('number', 'like', "%{$s}%")->orWhere('product_code', 'like', "%{$s}%")->orWhere('product_name', 'like', "%{$s}%"));
         }
         $orders = $q->orderByDesc('done_at')->limit(500)->get();
@@ -288,15 +323,15 @@ class DisassemblyController extends Controller
         ])->values(), 'meta' => ['from' => $from->toDateString(), 'to' => $to->toDateString(), 'count' => $orders->count()]]);
     }
 
-    /** GET /disassembly/items — products that can be taken apart: active, with stock, with an active BoM. */
+    /** GET /disassembly/items — stock items, active: a product to take apart (with a BoM or, all=1, without) or a component (all=1). */
     public function items(Request $request): JsonResponse
     {
         $q = trim((string) $request->query('q', ''));
         $boms = MrpBom::where('status', 'ACTIVE')->pluck('id', 'item_id');
         $rows = Item::query()->with('unit:id,code,rounding')->where('is_active', true)->where('product_kind', '!=', 'JASA')->whereNotNull('unit_id')
-            ->whereIn('id', $boms->keys())
-            ->when($q !== '', fn ($w) => $w->where(fn ($x) => $x->where('code', 'like', "%{$q}%")->orWhere('description', 'like', "%{$q}%")))
-            ->orderBy('code')->limit(20)->get(['id', 'code', 'description', 'unit_id', 'default_warehouse_id']);
+            ->when(! $request->boolean('all'), fn ($w) => $w->whereIn('id', $boms->keys()))
+            ->smartNamed($q)
+            ->orderBy('code')->limit(30)->get(['id', 'code', 'description', 'unit_id', 'default_warehouse_id']);
         $stock = DB::table('inventory')->whereIn('item_id', $rows->pluck('id'))->groupBy('item_id')
             ->selectRaw('item_id, SUM(actual_qty) a, SUM(reserved_qty) r')->get()->keyBy('item_id');
 
@@ -314,7 +349,7 @@ class DisassemblyController extends Controller
         $bom = MrpBom::where('item_id', $item->id)->where('status', 'ACTIVE')->orderByDesc('revision')->with('lines.item:id,code,description')->first();
 
         return response()->json(['data' => $bom ? [
-            'id' => $bom->id, 'code' => $bom->code, 'revision' => $bom->revision, 'base_unit' => $bom->base_unit,
+            'id' => $bom->id, 'code' => $bom->code, 'revision' => $bom->revision, 'base_unit' => $bom->base_unit, 'output_qty' => MrpQty::num($bom->output()),
             'lines' => $bom->lines->map(fn ($l) => ['item_id' => $l->item_id, 'code' => $l->item?->code, 'description' => $l->item?->description,
                 'qty' => MrpQty::num($l->qty), 'base_unit' => $l->base_unit])->values(),
         ] : null]);
@@ -360,6 +395,11 @@ class DisassemblyController extends Controller
             'bom_id' => ['nullable', 'integer'],
             'item_id' => [$create ? 'required_without:bom_id' : 'prohibited', 'nullable', 'integer'],
             'planned_qty' => [$create ? 'required' : 'sometimes'],
+            // an order without a BoM, and the components typed in (the order's total of each, Base UOM)
+            'without_bom' => [$create ? 'sometimes' : 'prohibited', 'boolean'],
+            'components' => [$create ? 'nullable' : 'prohibited', 'array', 'max:200'],
+            'components.*.item_id' => ['required', 'integer'],
+            'components.*.qty' => ['required'],
             'source_warehouse_id' => [$create ? 'required' : 'sometimes', 'integer'],
             'dest_warehouse_id' => ['nullable', 'integer'],
             'responsible_id' => ['nullable', 'integer', 'exists:users,id'],

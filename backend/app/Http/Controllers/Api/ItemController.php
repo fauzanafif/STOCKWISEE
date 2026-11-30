@@ -38,7 +38,7 @@ class ItemController extends Controller
 
         $query = Item::filtered($request)->with([
             'category:id,name,path', 'unit:id,code,name', 'snapshot', 'effectiveSafetyStock',
-            'defaultWarehouse:id,code,name', 'defaultLocation:id,code',
+            'defaultWarehouse:id,code,name', 'defaultLocation:id,code', \App\Models\ItemAlias::kindsReady() ? 'aliases.vendor:id,name' : 'aliases',
         ]);
 
         // sorting
@@ -95,7 +95,7 @@ class ItemController extends Controller
      */
     public function ids(Request $request): JsonResponse
     {
-        $ids = Item::filtered($request)->where('items.is_active', true)->pluck('items.id');
+        $ids = Item::filtered($request)->where('items.is_active', true)->orderBy('items.id')->pluck('items.id');
 
         return response()->json(['data' => $ids]);
     }
@@ -121,6 +121,7 @@ class ItemController extends Controller
             ->orderBy('accurate_category_anak_1')
             ->orderBy('accurate_category_anak_2')
             ->orderBy('accurate_category_anak_3')
+            ->orderBy('accurate_category_induk')
             ->get();
 
         return response()->json(['data' => $options]);
@@ -136,7 +137,7 @@ class ItemController extends Controller
 
         $items = Item::query()
             ->where('is_active', true)
-            ->where(fn ($q) => $q->where('code', 'like', "%{$search}%")->orWhereLoose('description', $search))
+            ->named($search)
             ->with(['unit:id,code', 'snapshot:item_id,available,stock_known'])
             ->orderBy('code')
             ->limit(15)

@@ -25,7 +25,7 @@ class StockCardProjectController extends Controller
         StockCardController::canView($request);
         $q = Project::query()->withCount('stockCards')->orderByRaw("CASE status WHEN 'ACTIVE' THEN 0 ELSE 1 END")->orderByDesc('id');
         $request->whenFilled('status', fn ($v) => $q->where('status', $v));
-        if ($s = trim((string) $request->string('search'))) {
+        foreach (\App\Support\LooseSearch::words($request->string('search')->value()) as $s) {
             $q->where(fn ($w) => $w->where('name', 'like', "%{$s}%")->orWhere('code', 'like', "%{$s}%"));
         }
 

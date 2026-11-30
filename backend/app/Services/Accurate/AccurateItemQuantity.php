@@ -70,12 +70,15 @@ class AccurateItemQuantity
         }
         $asOf = ($date ?? now('Asia/Jakarta'))->toDateString();
 
+        // Accurate's columns are upper case: quoted by the driver (PostgreSQL folds unquoted names to lower case)
+        $c = fn (string $col) => DB::getQueryGrammar()->wrap($col);
+
         return DB::table('accurate_podet as d')
             ->join('accurate_po as s', 'd.POID', '=', 's.POID')
             ->whereColumn('d.QUANTITY', '>', 'd.QTYRECV')
             ->where('d.CLOSED', 0)
             ->whereDate('s.PODATE', '<=', $asOf)
-            ->selectRaw('d.ITEMNO, SUM((d.QUANTITY - d.QTYRECV) * d.UNITRATIO) q')
+            ->selectRaw("{$c('d.ITEMNO')}, SUM(({$c('d.QUANTITY')} - {$c('d.QTYRECV')}) * {$c('d.UNITRATIO')}) q")
             ->groupBy('d.ITEMNO')
             ->pluck('q', 'ITEMNO')
             ->mapWithKeys(fn ($q, $item) => [trim((string) $item) => round((float) $q, 4)])

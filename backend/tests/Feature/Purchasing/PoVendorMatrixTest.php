@@ -35,6 +35,7 @@ class PoVendorMatrixTest extends TestCase
 
     public function test_items_and_vendors_are_picked_and_prices_go_in_at_their_crossings(): void
     {
+        config(['stockwise.po_requires_pi' => false]); // the older quotation flow: its price comes from the quotation
         $line = $this->waitingLine();
         [$a, $b, $c] = Vendor::factory()->count(3)->create();
         $this->actingAsRole('purchasing');

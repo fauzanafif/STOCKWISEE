@@ -16,7 +16,7 @@ class ItemRequestFulfillment extends Model
 
     protected function casts(): array
     {
-        return ['prepared_at' => 'datetime', 'handed_at' => 'datetime'];
+        return ['prepared_at' => 'datetime', 'handed_at' => 'datetime', 'delivered_on' => 'date', 'delivered_recorded_at' => 'datetime'];
     }
 
     public function request(): BelongsTo

@@ -15,14 +15,12 @@ class PurchasingFeatureFlagTest extends TestCase
 
     protected $seeder = RbacSeeder::class;
 
-    public function test_goods_issue_endpoints_are_blocked_when_the_flag_is_off(): void
+    public function test_the_old_goods_issue_module_is_gone(): void
     {
-        config(['stockwise.features.goods_issue_enabled' => false]);
+        // goods leave through Item Request → Delivery Order (NPBG); the separate Goods Issue module was removed
         $this->actingAsRole('super_admin');
-
-        $res = $this->getJson('/api/goods-issues')->assertForbidden();
-        $this->assertStringContainsString('belum diaktifkan', $res->json('message'));
-        $this->postJson('/api/goods-issues', [])->assertForbidden();
+        $this->getJson('/api/goods-issues')->assertNotFound();
+        $this->postJson('/api/goods-issues', [])->assertNotFound();
     }
 
     public function test_accurate_purchasing_mirrors_stay_available(): void

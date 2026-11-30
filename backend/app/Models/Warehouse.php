@@ -11,11 +11,11 @@ class Warehouse extends Model
 {
     use HasFactory;
 
-    protected $fillable = ['site_id', 'code', 'name', 'is_active'];
+    protected $fillable = ['site_id', 'code', 'name', 'location_levels', 'location_separator', 'address', 'notes', 'is_active'];
 
     protected function casts(): array
     {
-        return ['is_active' => 'boolean'];
+        return ['is_active' => 'boolean', 'location_levels' => 'array'];
     }
 
     public function site(): BelongsTo

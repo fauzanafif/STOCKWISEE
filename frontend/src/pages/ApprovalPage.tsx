@@ -1,18 +1,30 @@
+import { UomConvert } from '@/components/purchasing/UomConvert'
 import { useEffect, useMemo, useState } from 'react'
 import { PpbReference } from '@/components/PpbReference'
 import { Link, useSearchParams } from 'react-router-dom'
-import { ArrowLeft, CheckCheck, CheckCircle2, ChevronDown, ClipboardCheck, ExternalLink, FileText, Inbox, Loader2, PackageCheck, Scale, Search, ShoppingCart, Undo2, XCircle } from 'lucide-react'
+import { ArrowLeft, CheckCheck, CheckCircle2, ChevronDown, ClipboardCheck, ExternalLink, Factory, FileText, Inbox, Loader2, PackageCheck, Scale, Search, ShoppingCart, Tags, TrendingUp, Truck, Undo2, XCircle } from 'lucide-react'
 import { useOpnames } from '@/features/opname/api'
 import { useFlowActions, useOpnameDetail } from '@/features/opname/workflow'
 import { apiErrorMessage } from '@/lib/api'
 import { useAuth } from '@/auth/AuthContext'
-import { useApprovals, usePurchasingApprovals, type ApprovalRow } from '@/features/itemRequests/api'
+import { isSale, useApprovals, usePurchasingApprovals, type ApprovalRow } from '@/features/itemRequests/api'
 import { useDecidePpb, usePpb } from '@/features/ppb/api'
 import { usePo, usePoAction } from '@/features/purchasing/api'
 import { useDecideNpbg, useNpbg } from '@/features/npbg/api'
+import { cellUnit, lowestVendor, paidPrice, useDraft, useDraftActions } from '@/features/priceList/drafts'
+import { taxShort } from '@/features/priceList/api'
+import { bomText, useMo, useMoStep, type OrderApproval } from '@/features/mrp/api'
+import { useDsa, useDsaStep } from '@/features/disassembly/api'
+import { useSo, useSoStep } from '@/features/salesOrders/api'
+import { SoLines } from '@/pages/sales/SalesOrderDetailPage'
+import { SqChanges, SqDecision, SqLines } from '@/pages/sales/SalesQuotationDetailPage'
+import { useSq } from '@/features/salesQuotations/api'
+import { matchesWords } from '@/lib/search'
+import { adjDone, signed, useAdjAction, useAdjustment, type AdjAction } from '@/features/stockAdjustments/api'
+import { AdjLines } from '@/pages/stockAdjustments/StockAdjustmentDetailPage'
+import { OriginBadge } from '@/components/itemRequests/OriginBadge'
 import { ApprovalActions, type HandoverDraft } from '@/components/itemRequests/ApprovalActions'
 import { isAutoApproval, stepText } from '@/lib/approval'
-import { RequestStatusBadge } from '@/pages/ItemRequestListPage'
 import { PageHeader } from '@/components/PageHeader'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
@@ -20,6 +32,10 @@ import { Input } from '@/components/ui/input'
 import { cn } from '@/lib/utils'
 import { askedQty } from '@/lib/askedText'
 import { DirectorPickTag } from '@/components/DirectorPickTag'
+import { Chatter, DiscussButton } from '@/components/documents/Chatter'
+import { LastUpdate } from '@/components/purchasing/LastUpdate'
+import { LinePriceInfo, PoUnitNote } from '@/components/purchasing/LinePriceInfo'
+import { useFeed, type DocType } from '@/features/documents/api'
 import { toast } from '@/lib/notify'
 import { LineImagesCell, RequestImages } from '@/components/itemRequests/RequestImages'
 
@@ -34,7 +50,7 @@ function age(v: string | null | undefined): { text: string; late: boolean } {
   return { text: days <= 0 ? 'today' : `${days} days`, late: days >= 3 }
 }
 
-type Kind = 'REQUEST' | 'GUDANG' | 'NPBG' | 'PPB' | 'PO' | 'ADJ'
+type Kind = 'REQUEST' | 'GUDANG' | 'SHIP' | 'NPBG' | 'PPB' | 'PI' | 'PO' | 'ADJ' | 'MFG' | 'SO' | 'SQ'
 
 /** One thing waiting for this user, whatever document it is. */
 interface Task {
@@ -56,28 +72,37 @@ interface Task {
 const KIND: Record<Kind, { label: string; what: string; icon: typeof FileText; tone: string; edge: string }> = {
   REQUEST: { label: 'Item Request', what: 'Approve the items and quantities asked', icon: ClipboardCheck, tone: 'bg-blue-50 text-blue-700', edge: 'border-blue-300' },
   GUDANG: { label: 'Warehouse Handover', what: 'Prepare the goods and hand them over', icon: PackageCheck, tone: 'bg-violet-50 text-violet-700', edge: 'border-violet-300' },
+  SHIP: { label: 'Sales Shipment', what: 'Prepare a Sales Order and ship it to the customer', icon: Truck, tone: 'bg-orange-50 text-orange-700', edge: 'border-orange-300' },
   NPBG: { label: 'Delivery Order', what: 'Approve a Delivery Order already submitted', icon: PackageCheck, tone: 'bg-teal-50 text-teal-700', edge: 'border-teal-300' },
   PPB: { label: 'Purchase Request', what: 'Approve what is going to be bought', icon: FileText, tone: 'bg-amber-50 text-amber-700', edge: 'border-amber-300' },
+  PI: { label: 'Purchase Information', what: 'Pick the vendor of each item', icon: Tags, tone: 'bg-sky-50 text-sky-700', edge: 'border-sky-300' },
   PO: { label: 'Purchase Order', what: 'Approve the vendor, prices and total', icon: ShoppingCart, tone: 'bg-emerald-50 text-emerald-700', edge: 'border-emerald-300' },
-  ADJ: { label: 'Stock Adjustment', what: 'Approve the Stock Opname variances posted to stock', icon: Scale, tone: 'bg-rose-50 text-rose-700', edge: 'border-rose-300' },
+  ADJ: { label: 'Stock Adjustment', what: 'Approve changes of stock: adjustments and Stock Opname variances', icon: Scale, tone: 'bg-rose-50 text-rose-700', edge: 'border-rose-300' },
+  MFG: { label: 'Manufacturing', what: 'Approve a Manufacturing or Disassembly Order before it starts', icon: Factory, tone: 'bg-indigo-50 text-indigo-700', edge: 'border-indigo-300' },
+  SO: { label: 'Sales Order', what: 'Approve the customer, prices and total of a sale', icon: TrendingUp, tone: 'bg-orange-50 text-orange-700', edge: 'border-orange-300' },
+  SQ: { label: 'Sales Quotation', what: 'Approve the selling prices and commercial terms offered to a customer', icon: TrendingUp, tone: 'bg-orange-50 text-orange-700', edge: 'border-orange-300' },
 }
-const ORDER: Kind[] = ['REQUEST', 'GUDANG', 'NPBG', 'PPB', 'PO', 'ADJ']
+/** the document a task is about: its notes, and to discuss it in Important Request */
+const DOC: Partial<Record<Kind, DocType>> = { REQUEST: 'item_request', GUDANG: 'item_request', SHIP: 'item_request', NPBG: 'delivery_order', PPB: 'purchase_request', PI: 'price_list_draft', PO: 'purchase_order', ADJ: 'stock_opname', SO: 'sales_order' }
+const docOf = (task: Task): DocType | undefined => (task.key.startsWith('SADJ-') ? 'stock_adjustment' : task.key.startsWith('MO-') ? 'mrp_order' : task.key.startsWith('DSA-') ? 'disassembly_order' : DOC[task.kind])
+const ORDER: Kind[] = ['REQUEST', 'GUDANG', 'SHIP', 'NPBG', 'PPB', 'PI', 'PO', 'ADJ', 'MFG', 'SQ', 'SO']
 
 /**
  * Approval — ONE inbox for everything waiting for this user: Request Barang (Manajer / Direktur),
- * Gudang (siapkan barang / serah terima), PPB STOCKWISE (Manajer → Direktur) and PO STOCKWISE (Direktur).
+ * Gudang (siapkan barang / serah terima), PPB STOCKWISE (Manajer → Direktur), Draft Purchase Information and
+ * PO STOCKWISE (Direktur).
  * List on the left, the document and its actions on the right (on a phone: one after the other).
  */
 export function ApprovalPage() {
   const [params, setParams] = useSearchParams()
   const { hasPermission } = useAuth()
   const tab = params.get('tab') === 'done' ? 'done' : 'todo'
-  const [kind, setKind] = useState<Kind | ''>('')
+  const [pickedKind, setKind] = useState<Kind | ''>('')
   const [search, setSearch] = useState('')
   const requests = useApprovals(tab)
   // Stock Adjustment: the Stock Opnames whose variances wait for the Manager / Direktur
   const adjustments = useOpnames({ source: 'internal', status: 'WAITING_APPROVAL' }, tab === 'todo' && hasPermission('opname.approve'))
-  const buying = usePurchasingApprovals(tab === 'todo' && ['ppb.approve_manager', 'ppb.approve_director', 'po.approve_director', 'npbg.approve_manager', 'npbg.approve_director'].some((p) => hasPermission(p)))
+  const buying = usePurchasingApprovals(tab === 'todo' && ['ppb.approve_manager', 'ppb.approve_director', 'po.approve_director', 'npbg.approve_manager', 'npbg.approve_director', 'adjustment.approve', 'mrp.approve_manager', 'mrp.approve_director', 'disassembly.approve_manager', 'disassembly.approve_director', 'so.approve_manager', 'so.approve_director', 'sq.approve'].some((p) => hasPermission(p)))
 
   // a Direktur without the Manager right sees the Manager step too and may approve it straight away
   const bypassNpbg = hasPermission('npbg.approve_director') && !hasPermission('npbg.approve_manager')
@@ -88,8 +113,8 @@ export function ApprovalPage() {
       const gudang = r.status === 'DISIAPKAN' || r.status === 'SIAP_DISERAHKAN'
       const lines = gudang ? r.lines.filter((l) => l.remaining > 0) : r.lines.filter((l) => l.decision === 'NPBG')
       out.push({
-        key: `REQUEST-${r.id}`, kind: tab === 'todo' && gudang ? 'GUDANG' : 'REQUEST', id: r.id, number: r.number,
-        title: r.requester_name ?? '-', subtitle: [r.form_label, r.divisi].filter(Boolean).join(' · '),
+        key: `REQUEST-${r.id}`, kind: tab === 'todo' && gudang ? (isSale(r) ? 'SHIP' : 'GUDANG') : 'REQUEST', id: r.id, number: r.number,
+        title: isSale(r) ? r.origin?.customer ?? '-' : r.requester_name ?? '-', subtitle: isSale(r) ? `Sales: ${r.requester_name ?? '-'}` : [r.form_label, r.divisi].filter(Boolean).join(' · '),
         stage: tab === 'todo' && r.status === 'APPROVAL_MANAGER' && r.approve_as === 'DIREKTUR' ? 'Director Approval (skips Manager)' : r.status_label,
         date: r.processed_at ?? r.created_at, urgent: r.urgency === 'URGENT',
         preview: lines.map((l) => `${l.deskripsi_barang} ${fmtQty(gudang ? l.remaining : l.approved_qty ?? l.qty)}${l.satuan ? ` ${l.satuan}` : ''}`).join(', '),
@@ -104,9 +129,30 @@ export function ApprovalPage() {
       out.push({ key: `PPB-${d.id}`, kind: 'PPB', id: d.id, number: d.no_ppb, title: d.peminta ?? 'PPB', subtitle: [`${d.lines} items`, d.divisi].filter(Boolean).join(' · '),
         stage: d.step === 'DIREKTUR' ? 'Director Approval' : bypassPpb ? 'Director Approval (skips Manager)' : 'Manager Approval', date: d.tgl_ppb, urgent: false, preview: d.items.join(', ') })
     }
+    for (const d of buying.data?.pi ?? []) {
+      out.push({ key: `PI-${d.id}`, kind: 'PI', id: d.id, number: d.number, title: d.submitted_by ?? 'Purchasing', subtitle: `${d.items_count} items · ${d.vendors_count} vendors`,
+        stage: 'Director picks vendor', date: d.submitted_at, urgent: false, preview: [d.items.join(', '), d.note].filter(Boolean).join(' · ') })
+    }
     for (const p of buying.data?.po ?? []) {
       out.push({ key: `PO-${p.id}`, kind: 'PO', id: p.id, number: p.number, title: p.vendor ?? 'PO', subtitle: `${p.items_count} items${p.off_pick ? ` · ${p.off_pick} not Director pick` : ''}${p.from_ppb ? ` · from Purchase Request ${p.from_ppb}` : ''}`,
         stage: 'Director Approval', date: p.date, urgent: false, amount: p.total, preview: `${rupiah(p.total)}${p.off_pick ? ` · ${p.off_pick} not Director pick` : ''}` })
+    }
+    for (const a of buying.data?.adj ?? []) {
+      out.push({ key: `SADJ-${a.id}`, kind: 'ADJ', id: a.id, number: a.number, title: a.created_by ?? 'Stock Adjustment', subtitle: [a.warehouse, a.reason, `${a.differ} items differ`].filter(Boolean).join(' · '),
+        stage: 'Manager / Director Approval', date: a.submitted_at, urgent: false, preview: `${a.lines} items` })
+    }
+    for (const o of buying.data?.so ?? []) {
+      out.push({ key: `SO-${o.id}`, kind: 'SO', id: o.id, number: o.number, title: o.customer, subtitle: [`${o.lines} items`, o.responsible].filter(Boolean).join(' · '),
+        stage: o.step === 'DIREKTUR' ? 'Director Approval' : !hasPermission('so.approve_manager') ? 'Director Approval (skips Manager)' : 'Manager Approval', date: o.submitted_at, urgent: false, amount: o.total, preview: `${rupiah(o.total)} · ${o.items.join(', ')}` })
+    }
+    for (const q of buying.data?.sq ?? []) {
+      out.push({ key: `SQ-${q.id}`, kind: 'SQ', id: q.id, number: q.number, title: q.customer, subtitle: [`${q.lines} lines`, q.revision ? `revision ${q.revision}` : null, q.responsible].filter(Boolean).join(' · '),
+        stage: 'Director Approval', date: q.submitted_at, urgent: false, amount: q.total, preview: `${rupiah(q.total)} · ${q.items.join(', ')}` })
+    }
+    for (const m of buying.data?.mfg ?? []) {
+      const skips = !hasPermission(m.type === 'MO' ? 'mrp.approve_manager' : 'disassembly.approve_manager')
+      out.push({ key: `${m.type}-${m.id}`, kind: 'MFG', id: m.id, number: m.number, title: m.product ?? '-', subtitle: [`${fmtQty(m.qty)} ${m.unit ?? ''}`, m.bom ?? 'without BoM', m.responsible].filter(Boolean).join(' · '),
+        stage: m.step === 'DIREKTUR' ? 'Director Approval' : skips ? 'Director Approval (skips Manager)' : 'Manager Approval', date: m.submitted_at, urgent: m.urgent, preview: m.items.join(', ') })
     }
     for (const o of tab === 'todo' ? adjustments.data?.data ?? [] : []) {
       out.push({ key: `ADJ-${o.id}`, kind: 'ADJ', id: o.id, number: o.number, title: o.warehouse ? `${o.warehouse.code}${o.warehouse.name ? ` — ${o.warehouse.name}` : ''}` : 'Stock Opname',
@@ -115,11 +161,13 @@ export function ApprovalPage() {
     }
     // urgent first, then the oldest
     return out.sort((a, b) => Number(b.urgent) - Number(a.urgent) || (tab === 'done' ? -1 : 1) * String(a.date ?? '').localeCompare(String(b.date ?? '')))
-  }, [requests.data, buying.data, adjustments.data, tab, bypassNpbg, bypassPpb])
+  }, [requests.data, buying.data, adjustments.data, tab, bypassNpbg, bypassPpb, hasPermission])
 
+  // a module picked whose last task is done shows all again
+  const kind = pickedKind && tasks.some((t) => t.kind === pickedKind) ? pickedKind : ''
   const counts = useMemo(() => tasks.reduce((m, t) => ({ ...m, [t.kind]: (m[t.kind] ?? 0) + 1 }), {} as Partial<Record<Kind, number>>), [tasks])
   const shown = tasks.filter((t) => (!kind || t.kind === kind)
-    && (!search.trim() || `${t.number} ${t.title} ${t.subtitle} ${t.preview}`.toLowerCase().includes(search.trim().toLowerCase())))
+    && matchesWords(`${t.number} ${t.title} ${t.subtitle} ${t.preview}`, search))
 
   // the open task: ?sel=KIND-id (or ?focus=<request id> from a notification)
   const focus = params.get('focus')
@@ -156,7 +204,7 @@ export function ApprovalPage() {
       </div>
 
       {/* one card per module: what is decided there and how many wait — click to show only that module */}
-      {tasks.length > 0 && (
+      {ORDER.filter((k) => counts[k]).length > 1 && (
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-5" role="group" aria-label="Modules">
           {ORDER.filter((k) => counts[k]).map((k) => {
             const K = KIND[k]
@@ -178,8 +226,8 @@ export function ApprovalPage() {
         </div>
       )}
 
-      <div className="grid gap-4 lg:grid-cols-[minmax(0,340px)_minmax(0,1fr)] lg:items-start">
-        {/* the inbox */}
+      <div className={cn('grid gap-4 lg:items-start', (loading || shown.length > 0) && 'lg:grid-cols-[minmax(0,340px)_minmax(0,1fr)]')}>
+        {/* the inbox; nothing in it: that alone, no second empty box */}
         <Card className={cn('overflow-hidden', selected && 'hidden lg:block')}>
           {loading && (
             <ul className="divide-y" aria-busy="true" aria-label="Loading">
@@ -220,6 +268,7 @@ export function ApprovalPage() {
                             </span>
                             <span className="block truncate text-[13px] text-muted-foreground">{t.title}{t.subtitle ? ` · ${t.subtitle}` : ''}</span>
                             <span className="mt-1 flex flex-wrap items-center gap-1.5">
+                              {t.request && <OriginBadge origin={t.request.origin} withNumber />}
                               <span className="rounded bg-muted px-1.5 py-0.5 text-[11px] font-medium text-foreground/80">{t.stage}</span>
                               {t.urgent && <span className="rounded bg-red-50 px-1.5 py-0.5 text-[11px] font-semibold text-red-700">Urgent</span>}
                             </span>
@@ -235,7 +284,7 @@ export function ApprovalPage() {
         </Card>
 
         {/* the open document */}
-        <div className={cn(!selected && 'hidden lg:block')}>
+        <div className={cn('min-w-0', !selected && 'hidden', !selected && (loading || shown.length > 0) && 'lg:block')}>
           {selected ? (
             <TaskDetail key={selected.key} task={selected} history={tab === 'done'} onBack={() => select(null)} onDone={() => select(null)} />
           ) : (
@@ -253,8 +302,9 @@ export function ApprovalPage() {
 /** Header of a document (SAP object header): what, who, the stage, and the actions. */
 function DetailHeader({ task, onBack, link, actions }: { task: Task; onBack: () => void; link: string; actions?: React.ReactNode }) {
   const K = KIND[task.kind]
+  const doc = docOf(task)
   return (
-    <div className="space-y-4 border-b p-4">
+    <div className="flex flex-col gap-4 border-b p-4">
       <button type="button" onClick={onBack} className="flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground lg:hidden"><ArrowLeft className="size-4" /> Back</button>
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0">
@@ -267,7 +317,10 @@ function DetailHeader({ task, onBack, link, actions }: { task: Task; onBack: () 
             {task.urgent && <span className="rounded bg-red-50 px-1.5 py-0.5 text-xs font-semibold text-red-700">Urgent</span>}
           </div>
         </div>
-        <Link to={link} className="inline-flex shrink-0 items-center gap-1 text-sm text-primary hover:underline">Open document <ExternalLink className="size-3.5" /></Link>
+        <div className="flex shrink-0 items-center gap-2">
+          {doc && <DiscussButton type={doc} id={task.id} number={task.number} />}
+          <Link to={link} className="inline-flex items-center gap-1 text-sm text-primary hover:underline">Open document <ExternalLink className="size-3.5" /></Link>
+        </div>
       </div>
       {actions}
     </div>
@@ -277,7 +330,7 @@ function DetailHeader({ task, onBack, link, actions }: { task: Task; onBack: () 
 /** The "Field: value" grid of an object page. */
 function Facts({ items }: { items: [string, React.ReactNode][] }) {
   return (
-    <dl className={cn('grid grid-cols-2 gap-x-4 gap-y-2 p-4 text-sm', items.length > 4 ? 'sm:grid-cols-3 lg:grid-cols-5' : 'sm:grid-cols-4')}>
+    <dl className="grid grid-cols-2 gap-x-4 gap-y-3 p-4 text-sm sm:grid-cols-[repeat(auto-fit,minmax(9rem,1fr))]">
       {items.map(([k, v]) => <div key={k}><dt className="text-xs text-muted-foreground">{k}</dt><dd className="font-medium">{v ?? ''}</dd></div>)}
     </dl>
   )
@@ -300,13 +353,36 @@ function LinesTable({ head, rows, numericFrom, rowClass }: { head: string[]; row
   )
 }
 
-function TaskDetail({ task, history, onBack, onDone }: { task: Task; history: boolean; onBack: () => void; onDone: () => void }) {
+/** The notes of the document, read and written by everybody who may open it; nothing for one who may not. */
+function TaskNotes({ type, id }: { type: DocType; id: number }) {
+  const feed = useFeed(type, id)
+  if (feed.isLoading || feed.isError) return null
+  return <Chatter type={type} id={id} className="lg:max-h-[36rem]" />
+}
+
+function TaskDetail(props: { task: Task; history: boolean; onBack: () => void; onDone: () => void }) {
+  const doc = docOf(props.task)
+  return (
+    <div className="space-y-4">
+      <TaskBody {...props} />
+      {doc && <TaskNotes key={props.task.key} type={doc} id={props.task.id} />}
+    </div>
+  )
+}
+
+function TaskBody({ task, history, onBack, onDone }: { task: Task; history: boolean; onBack: () => void; onDone: () => void }) {
   if (task.kind === 'PPB') return <PpbDetail task={task} onBack={onBack} onDone={onDone} />
   if (task.kind === 'NPBG') return <NpbgDetail task={task} onBack={onBack} onDone={onDone} />
+  if (task.kind === 'PI') return <PiDetail task={task} onBack={onBack} onDone={onDone} />
   if (task.kind === 'PO') return <PoDetail task={task} onBack={onBack} onDone={onDone} />
+  if (task.kind === 'SO') return <SoApproval task={task} onBack={onBack} onDone={onDone} />
+  if (task.kind === 'SQ') return <SqApproval task={task} onBack={onBack} onDone={onDone} />
+  if (task.key.startsWith('MO-')) return <MoApproval task={task} onBack={onBack} onDone={onDone} />
+  if (task.key.startsWith('DSA-')) return <DsaApproval task={task} onBack={onBack} onDone={onDone} />
+  if (task.key.startsWith('SADJ-')) return <StockAdjDetail task={task} onBack={onBack} onDone={onDone} />
   if (task.kind === 'ADJ') return <AdjDetail task={task} onBack={onBack} onDone={onDone} />
   const r = task.request!
-  const gudang = task.kind === 'GUDANG'
+  const gudang = task.kind === 'GUDANG' || task.kind === 'SHIP'
   const lines = gudang ? r.lines.filter((l) => l.remaining > 0) : r.lines.filter((l) => l.decision === 'NPBG' || history)
   return <RequestDetail task={task} r={r} gudang={gudang} lines={lines} history={history} onBack={onBack} onDone={onDone} />
 }
@@ -343,7 +419,7 @@ function RequestDetail({ task, r, gudang, lines, history, onBack, onDone }: {
             <ApprovalActions req={r} onDone={onDone} handover={openF ? draft : undefined} />
           </div>
         )} />
-      <Facts items={[['Requester', r.requester_name], ['Division', r.divisi], ['Source', r.source_label ?? '-'], ['Verifying admin', r.verified_step?.user_name ?? '-'], ['Needed', fmtDate(r.needed_date)], ['Status', <RequestStatusBadge status={r.status} label={r.status_label} />]]} />
+      <Facts items={[...((isSale(r) ? [['Customer', r.origin?.customer], ['Delivery address', r.origin?.address || '-'], ['Sales', r.requester_name]] : [['Requester', r.requester_name], ['Division', r.divisi]]) as [string, React.ReactNode][]), ['Source', r.origin ? <OriginBadge origin={r.origin} withNumber /> : r.source_label ?? '-'], ['Verifying admin', r.verified_step?.user_name ?? '-'], ['Needed', fmtDate(r.needed_date)]]} />
       {(r.note || r.verify_note) && (
         <dl className="grid grid-cols-[6.5rem_minmax(0,1fr)] gap-x-3 gap-y-1.5 border-t px-4 py-3 text-sm">
           {r.note && <><dt className="text-muted-foreground">Purpose</dt><dd className="whitespace-pre-wrap">{r.note}</dd></>}
@@ -559,6 +635,28 @@ function AdjDetail({ task, onBack, onDone }: { task: Task; onBack: () => void; o
   )
 }
 
+/** A Stock Adjustment document: approved here, posted to the stock by somebody else. */
+function StockAdjDetail({ task, onBack, onDone }: { task: Task; onBack: () => void; onDone: () => void }) {
+  const { data: d, isLoading, isError, error } = useAdjustment(task.id)
+  const act = useAdjAction()
+  if (isError) return <Card className="py-24 text-center text-sm text-destructive">{apiErrorMessage(error)}</Card>
+  if (isLoading || !d) return <Card className="flex justify-center py-24"><Loader2 className="size-6 animate-spin text-muted-foreground" /></Card>
+  const run = (action: AdjAction, data: { note?: string | null; reason?: string }) =>
+    act.mutate({ id: task.id, action, data }, { onSuccess: () => { toast.success(adjDone(action)); onDone() }, onError: (e) => toast.fromError(e, apiErrorMessage(e)) })
+  return (
+    <Card className="overflow-hidden">
+      <DetailHeader task={task} onBack={onBack} link={`/stock-adjustments/${d.id}`}
+        actions={d.can.decide && <DecisionBar approveLabel="Approve" rejectLabel="Reject" busy={act.isPending} withNote
+          onApprove={(note) => run('approve', { note: note ?? null })} onReject={(reason) => run('reject', { reason })} />} />
+      <Facts items={[['Warehouse', d.warehouse?.code], ['Reason', d.reason_label], ['Date', fmtDate(d.date)], ['Net difference', `${signed(d.net_qty)} (${d.differ} of ${d.lines_count} items)`]]} />
+      {d.notes && <p className="whitespace-pre-wrap border-t px-4 py-3 text-sm"><span className="text-muted-foreground">Notes: </span>{d.notes}</p>}
+      {d.conflicts.length > 0 && <ul className="list-disc border-t bg-amber-50 py-3 pl-9 pr-4 text-sm text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">{d.conflicts.slice(0, 8).map((c) => <li key={c}>{c}</li>)}</ul>}
+      <div className="border-t"><AdjLines d={d} /></div>
+      <p className="border-t px-4 py-2 text-xs text-muted-foreground">Approving does not change the stock: somebody else posts it.</p>
+    </Card>
+  )
+}
+
 function DecisionBar({ approveLabel, rejectLabel, busy, onApprove, onReject, onReturn, returnTo = 'admin', withNote }: {
   approveLabel: string; rejectLabel?: string; busy: boolean; onApprove: (note?: string) => void; onReject?: (note: string) => void; hint?: string
   /** Revisi: send it back for a revision (a note is required) */
@@ -694,6 +792,174 @@ function NpbgDetail({ task, onBack, onDone }: { task: Task; onBack: () => void; 
   )
 }
 
+/** A Draft Purchase Information: the Direktur picks one vendor per item in the matrix, then approves it or sends it back. */
+function PiDetail({ task, onBack, onDone }: { task: Task; onBack: () => void; onDone: () => void }) {
+  const { data: d, isLoading, isError, error } = useDraft(task.id)
+  const act = useDraftActions(task.id)
+  if (isError) return <Card className="py-24 text-center text-sm text-destructive">{apiErrorMessage(error)}</Card>
+  if (isLoading || !d) return <Card className="flex justify-center py-24"><Loader2 className="size-6 animate-spin text-muted-foreground" /></Card>
+  const busy = act.approve.isPending || act.sendBack.isPending
+  const fail = (e: unknown) => toast.fromError(e, apiErrorMessage(e))
+  const priced = d.items.filter((i) => d.vendors.some((v) => d.cells[`${i.id}:${v.id}`] != null))
+  const unpicked = priced.filter((i) => d.chosen[String(i.id)] == null).length
+  return (
+    <Card className="overflow-hidden">
+      <DetailHeader task={task} onBack={onBack} link={`/price-list/drafts/${d.id}`}
+        actions={d.status === 'WAITING' && (
+          <DecisionBar approveLabel="Approve (Director)" busy={busy} returnTo="purchasing" withNote
+            onApprove={(note) => {
+              if (unpicked) return toast.invalid(`Pick a vendor for ${unpicked} more item(s) first.`)
+              act.approve.mutate(note ?? null, { onSuccess: onDone, onError: fail })
+            }}
+            onReturn={(note) => act.sendBack.mutate(note, { onSuccess: onDone, onError: fail })} />
+        )} />
+      <Facts items={[['Sent by', `${d.submitted_by ?? '-'}${d.submitted_at ? ` · ${fmtDate(d.submitted_at)}` : ''}`], ['Items', d.items.length], ['Vendors', d.vendors.length], ['Picked', `${priced.length - unpicked} / ${priced.length}`]]} />
+      {d.note && <p className="whitespace-pre-wrap border-t px-4 py-3 text-sm"><span className="text-muted-foreground">Note: </span>{d.note}</p>}
+      <div className="overflow-x-auto border-t">
+        <table className="w-full text-sm">
+          <thead className="bg-muted text-left text-xs text-muted-foreground">
+            <tr>
+              <th className="sticky left-0 z-10 min-w-[11rem] bg-muted px-4 py-2 font-medium sm:min-w-[15rem]">Item</th>
+              {d.vendors.map((v) => (
+                <th key={v.id} className="min-w-[11rem] border-l px-3 py-2 text-right align-top font-medium text-foreground">
+                  {v.name}
+                  <div className="mt-0.5 text-[11px] font-normal text-muted-foreground">{[taxShort(v.price_type, v.ppn_rate), v.vendor_ref].filter(Boolean).join(' · ')}</div>
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody className="divide-y">
+            {d.items.map((i) => {
+              const low = lowestVendor(d, i.id)
+              return (
+                <tr key={i.id}>
+                  <th scope="row" className="sticky left-0 z-10 bg-card px-4 py-2 text-left align-top font-normal">
+                    <div className="font-medium">{i.description}</div>
+                    <div className="text-xs text-muted-foreground">{i.code} · stock {i.stock_unit ?? i.unit}</div>
+                  </th>
+                  {d.vendors.map((v) => {
+                    const price = d.cells[`${i.id}:${v.id}`]
+                    const on = d.chosen[String(i.id)] === v.id
+                    if (price == null) return <td key={v.id} className="border-l px-3 py-2 text-right align-top text-muted-foreground">–</td>
+                    return (
+                      <td key={v.id} className={cn('border-l p-1 align-top', on && 'bg-emerald-50 dark:bg-emerald-950/40')}>
+                        <button type="button" aria-pressed={on} aria-label={`Pick ${v.name} for ${i.description}`} disabled={d.status !== 'WAITING' || act.choose.isPending}
+                          onClick={() => { if (!on) act.choose.mutate({ item_id: i.id, vendor_id: v.id }, { onError: fail }) }}
+                          className={cn('w-full rounded-md border px-2 py-1.5 text-right transition-colors', on ? 'border-emerald-400' : 'border-transparent hover:border-input hover:bg-muted/60')}>
+                          <span className="block font-medium tabular-nums">{rupiah(price)}</span>
+                          <UomConvert className="justify-end" item={cellUnit(d, i.id, v.id)} />
+                          {v.price_type !== 'NETT' && <span className="block text-[11px] tabular-nums text-muted-foreground">incl. PPN {rupiah(Math.round(paidPrice(v, price)))}</span>}
+                          {low === v.id && <span className="block text-[11px] text-muted-foreground">Lowest</span>}
+                          {on && <span className="flex items-center justify-end gap-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-400"><CheckCircle2 className="size-3" /> Picked</span>}
+                        </button>
+                        <div className="px-2 pb-1"><LastUpdate className="ml-auto" updates={d.updates?.[`${i.id}:${v.id}`]} now={price} unit={cellUnit(d, i.id, v.id).unit} label={`${i.description} · ${v.name}`} /></div>
+                      </td>
+                    )
+                  })}
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+      </div>
+    </Card>
+  )
+}
+
+/** A Manufacturing Order before it starts: what is made, from which materials. */
+function MoApproval({ task, onBack, onDone }: { task: Task; onBack: () => void; onDone: () => void }) {
+  const { data: mo, isLoading, isError, error } = useMo(task.id)
+  const { decide } = useMoStep(task.id)
+  if (isError) return <Card className="py-24 text-center text-sm text-destructive">{apiErrorMessage(error)}</Card>
+  if (isLoading || !mo) return <Card className="flex justify-center py-24"><Loader2 className="size-6 animate-spin text-muted-foreground" /></Card>
+  const run = (action: 'APPROVE' | 'RETURN', note?: string) => decide.mutate({ action, note: note ?? null }, { onSuccess: onDone, onError: (e) => toast.fromError(e, apiErrorMessage(e)) })
+  return (
+    <Card className="overflow-hidden">
+      <DetailHeader task={task} onBack={onBack} link={`/mrp/orders/${mo.id}`}
+        actions={mo.approval?.can_decide && <DecisionBar approveLabel={`Approve (${mo.approval.stage === 'MANAGER' && !mo.approval.skips_manager ? 'Manager' : 'Director'})`} busy={decide.isPending} returnTo="the warehouse" withNote
+          onApprove={(n) => run('APPROVE', n)} onReturn={(n) => run('RETURN', n)} />} />
+      <Facts items={[['Make', `${fmtQty(mo.planned_qty)} ${mo.base_unit ?? ''}`], ['BoM', bomText(mo)], ['Planned', [fmtDate(mo.planned_start), fmtDate(mo.planned_finish)].filter(Boolean).join(' – ') || '-'], ['Responsible', mo.responsible_name]]} />
+      <SentBy approval={mo.approval} notes={mo.notes} activity={mo.activity} />
+      <LinesTable head={['Material', 'Required', 'On hand', 'Shortage']} numericFrom={1}
+        rows={mo.components.map((c) => [
+          <span key="i"><span className="block font-medium">{c.description}</span><span className="text-xs text-muted-foreground">{c.code}{c.is_manual && mo.mrp_bom_id ? ' · added' : ''}</span></span>,
+          `${fmtQty(c.required)} ${c.base_unit ?? ''}`, c.stock_known ? fmtQty(c.on_hand) : '?', <span key="s" className={cn(c.shortage > 0 && 'font-semibold text-red-700')}>{fmtQty(c.shortage)}</span>,
+        ])} />
+    </Card>
+  )
+}
+
+/** A Disassembly Order before it starts: what is taken apart, and what should come out. */
+function DsaApproval({ task, onBack, onDone }: { task: Task; onBack: () => void; onDone: () => void }) {
+  const { data: o, isLoading, isError, error } = useDsa(task.id)
+  const { decide } = useDsaStep(task.id)
+  if (isError) return <Card className="py-24 text-center text-sm text-destructive">{apiErrorMessage(error)}</Card>
+  if (isLoading || !o) return <Card className="flex justify-center py-24"><Loader2 className="size-6 animate-spin text-muted-foreground" /></Card>
+  const run = (action: 'APPROVE' | 'RETURN', note?: string) => decide.mutate({ action, note: note ?? null }, { onSuccess: onDone, onError: (e) => toast.fromError(e, apiErrorMessage(e)) })
+  return (
+    <Card className="overflow-hidden">
+      <DetailHeader task={task} onBack={onBack} link={`/disassembly/orders/${o.id}`}
+        actions={o.approval?.can_decide && <DecisionBar approveLabel={`Approve (${o.approval.stage === 'MANAGER' && !o.approval.skips_manager ? 'Manager' : 'Director'})`} busy={decide.isPending} returnTo="the warehouse" withNote
+          onApprove={(n) => run('APPROVE', n)} onReturn={(n) => run('RETURN', n)} />} />
+      <Facts items={[['Take apart', `${fmtQty(o.planned_qty)} ${o.base_unit ?? ''}`], ['BoM', bomText(o)], ['From', o.source_warehouse], ['Responsible', o.responsible_name]]} />
+      <SentBy approval={o.approval} notes={o.notes} activity={o.activity} />
+      <LinesTable head={['Component', 'Expected']} numericFrom={1}
+        rows={o.components.map((c) => [
+          <span key="i"><span className="block font-medium">{c.description}</span><span className="text-xs text-muted-foreground">{c.code}{c.is_manual && o.mrp_bom_id ? ' · added' : ''}</span></span>,
+          `${fmtQty(c.planned)} ${c.base_unit ?? ''}`,
+        ])} />
+    </Card>
+  )
+}
+
+/** A Sales Quotation: the selling prices and terms the Director approves, with what a revision changed. */
+function SqApproval({ task, onBack, onDone }: { task: Task; onBack: () => void; onDone: () => void }) {
+  const { data: sq, isLoading, isError, error } = useSq(task.id)
+  if (isError) return <Card className="py-24 text-center text-sm text-destructive">{apiErrorMessage(error)}</Card>
+  if (isLoading || !sq) return <Card className="flex justify-center py-24"><Loader2 className="size-6 animate-spin text-muted-foreground" /></Card>
+  return (
+    <Card className="overflow-hidden">
+      <DetailHeader task={task} onBack={onBack} link={`/sales-quotations/${sq.id}`} actions={<SqDecision sq={sq} onDone={onDone} />} />
+      <Facts items={[['Customer', sq.customer_name], ['Quotation date', fmtDate(sq.quotation_date)], ['Valid until', fmtDate(sq.valid_until)], ['Total', <span key="t" className="tabular-nums">{rupiah(sq.total)}</span>],
+        ['Payment terms', sq.payment_terms ?? '-'], ['Delivery terms', sq.delivery_terms ?? '-']]} />
+      {sq.notes && <p className="border-t px-4 py-3 text-sm whitespace-pre-wrap"><span className="text-muted-foreground">Notes: </span>{sq.notes}</p>}
+      {sq.previous_id && <div className="border-t p-3"><SqChanges sq={sq} /></div>}
+      <div className="border-t"><SqLines sq={sq} /></div>
+    </Card>
+  )
+}
+
+/** A Sales Order: the customer, the prices and the total. */
+function SoApproval({ task, onBack, onDone }: { task: Task; onBack: () => void; onDone: () => void }) {
+  const { data: so, isLoading, isError, error } = useSo(task.id)
+  const { decide } = useSoStep(task.id)
+  if (isError) return <Card className="py-24 text-center text-sm text-destructive">{apiErrorMessage(error)}</Card>
+  if (isLoading || !so) return <Card className="flex justify-center py-24"><Loader2 className="size-6 animate-spin text-muted-foreground" /></Card>
+  const run = (action: 'APPROVE' | 'RETURN', note?: string) => decide.mutate({ action, note: note ?? null }, { onSuccess: onDone, onError: (e) => toast.fromError(e, apiErrorMessage(e)) })
+  return (
+    <Card className="overflow-hidden">
+      <DetailHeader task={task} onBack={onBack} link={`/sales-orders/${so.id}`}
+        actions={so.approval?.can_decide && <DecisionBar approveLabel={`Approve (${so.approval.stage === 'MANAGER' && !so.approval.skips_manager ? 'Manager' : 'Director'})`} busy={decide.isPending} returnTo="sales" withNote
+          onApprove={(n) => run('APPROVE', n)} onReturn={(n) => run('RETURN', n)} />} />
+      <Facts items={[['Customer', so.customer_name], ['Order date', fmtDate(so.order_date)], ['Delivery', fmtDate(so.delivery_date) || '-'], ...(so.total ? [['Total', <span key="t" className="tabular-nums">{rupiah(so.total)}</span>] as [string, React.ReactNode]] : [])]} />
+      <SentBy approval={so.approval} notes={[so.customer_po && `PO ${so.customer_po}`, so.payment_terms, so.notes].filter(Boolean).join(' · ') || null} activity={so.activity} />
+      <div className="border-t"><SoLines so={so} delivery={false} /></div>
+    </Card>
+  )
+}
+
+/** Who sent it, the document's notes, and the notes of the approval so far. */
+function SentBy({ approval, notes, activity }: { approval: OrderApproval | null; notes: string | null; activity: { id: number; action: string; note: string | null; user_name: string | null }[] }) {
+  const said = activity.filter((a) => a.note && ['SUBMITTED', 'APPROVED_MANAGER', 'RETURNED'].includes(a.action))
+  return (
+    <div className="space-y-1 border-t px-4 py-3 text-sm">
+      <p className="text-muted-foreground">Sent by {approval?.submitted.by ?? '-'} · {fmtDate(approval?.submitted.at)}{approval?.manager.at ? ` · approved by ${approval.manager.by} (Manager)` : ''}</p>
+      {notes && <p className="whitespace-pre-wrap"><span className="text-muted-foreground">Notes: </span>{notes}</p>}
+      {said.map((a) => <p key={a.id} className="whitespace-pre-wrap"><span className="text-muted-foreground">{a.user_name ?? '-'}: </span>{a.note}</p>)}
+    </div>
+  )
+}
+
 function PoDetail({ task, onBack, onDone }: { task: Task; onBack: () => void; onDone: () => void }) {
   const { data: po, isLoading } = usePo(task.id)
   const action = usePoAction(task.id)
@@ -709,12 +975,14 @@ function PoDetail({ task, onBack, onDone }: { task: Task; onBack: () => void; on
             onApprove={() => run('approve')} onReturn={(n) => run('reject', { note: n })} />
           {err && <p className="text-sm text-destructive">{err}</p>}
         </>} />
-      <Facts items={[['Vendor', (po.vendors?.length ?? 0) > 1 ? po.vendors!.map((v) => v.name).join(' · ') : po.vendor?.name ?? po.vendor_name], ['Date', fmtDate(po.date)], ['Estimated arrival', fmtDate(po.expected_date)], ['Total', <span className="tabular-nums">{rupiah(po.total)}</span>]]} />
+      <Facts items={[['Vendor', (po.vendors?.length ?? 0) > 1 ? po.vendors!.map((v) => v.name).join(' · ') : po.vendor?.name ?? po.vendor_name], ['Date', fmtDate(po.date)], ['Estimated arrival', fmtDate(po.expected_date)], ['Total', <span className="tabular-nums">{rupiah(po.total)}</span>],
+        ...(po.supplier_address ? [['Supplier address', po.supplier_address] as [string, React.ReactNode]] : []),
+        ...(po.ship_to_name ? [['Ship to', [po.ship_to_name, po.ship_to_address].filter(Boolean).join(', ')] as [string, React.ReactNode]] : [])]} />
       <LinesTable head={['Item', 'Qty', 'Price', 'Subtotal']}
         rowClass={(i) => (po.items?.[i]?.director_pick?.status === 'BUKAN' ? 'bg-amber-100 dark:bg-amber-950/50' : undefined)}
         rows={(po.items ?? []).map((l) => [
           <div><div className="font-medium">{l.description}</div><div className="text-[13px] text-muted-foreground">{[l.item_code, (po.vendors?.length ?? 0) > 1 ? l.vendor_name : null].filter(Boolean).join(' · ')}</div><DirectorPickTag pick={l.director_pick} /></div>,
-          `${fmtQty(l.qty)} ${l.unit ?? ''}`, rupiah(l.unit_price), rupiah(l.line_total),
+          <>{fmtQty(l.qty)} {l.unit ?? ''}<PoUnitNote line={l} /></>, <>{rupiah(l.unit_price)}{l.unit && <span className="text-xs text-muted-foreground"> · 1 {l.unit}</span>}<LinePriceInfo line={l} vendor={l.vendor_name ?? po.vendor?.name} /></>, rupiah(l.line_total),
         ])} />
       {po.notes && <p className="border-t px-4 py-3 text-xs text-muted-foreground">{po.notes}</p>}
     </Card>

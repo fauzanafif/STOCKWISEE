@@ -1,21 +1,22 @@
-import { useState, type FormEvent } from 'react'
+import { useState, type FormEvent, type KeyboardEvent } from 'react'
 import { Navigate, useLocation, useNavigate } from 'react-router-dom'
-import { BarChart3, Boxes, ShieldCheck } from 'lucide-react'
+import { AlertCircle, BarChart3, Boxes, Loader2, Lock, LogIn, ShieldCheck, User } from 'lucide-react'
 import { useAuth } from '@/auth/AuthContext'
 import { apiErrorMessage } from '@/lib/api'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { PasswordInput } from '@/components/ui/password-input'
 import { Label } from '@/components/ui/label'
-import { Logo } from '@/components/Logo'
+import logo from '@/assets/logo.png'
 import { APPS_HOME } from '@/lib/navigation'
 
 const HIGHLIGHTS = [
-  { icon: Boxes, text: 'Actual, reserved & available stock in real time' },
-  { icon: BarChart3, text: 'Safety stock analysis & purchasing priority' },
-  { icon: ShieldCheck, text: 'Request flow → pickup → Purchase Request → controlled receiving' },
+  { icon: Boxes, text: 'Real-time stock' },
+  { icon: BarChart3, text: 'Purchasing priority' },
+  { icon: ShieldCheck, text: 'Approved flows' },
 ]
 
+/** Sign in: one centred card, as in Odoo — the logo above it, the two fields, one button. */
 export function LoginPage() {
   const { user, login } = useAuth()
   const navigate = useNavigate()
@@ -26,12 +27,17 @@ export function LoginPage() {
   const [password, setPassword] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
+  const [capsLock, setCapsLock] = useState(false)
 
   if (user) return <Navigate to={from} replace />
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault()
     setError(null)
+    if (!username.trim() || !password) {
+      setError('Fill in your username and password.')
+      return
+    }
     setSubmitting(true)
     try {
       await login(username.trim(), password)
@@ -43,80 +49,71 @@ export function LoginPage() {
     }
   }
 
+  const watchCaps = (e: KeyboardEvent<HTMLInputElement>) => setCapsLock(e.getModifierState?.('CapsLock') ?? false)
+
   return (
-    <div className="grid min-h-screen lg:grid-cols-2">
-      <div className="relative hidden flex-col justify-between overflow-hidden bg-sidebar p-12 text-sidebar-foreground lg:flex">
-        <div className="pointer-events-none absolute -right-24 -top-24 size-96 rounded-full bg-primary/20 blur-3xl" />
-        <div className="pointer-events-none absolute -bottom-32 -left-16 size-96 rounded-full bg-accent/20 blur-3xl" />
-        <Logo className="relative [&_span]:text-lg [&_span]:text-white [&_img]:h-9 [&_img]:w-9" />
-        <div className="relative space-y-6">
-          <h1 className="text-3xl font-semibold leading-tight text-white">
-            Inventory Intelligence System
-            <br />
-            PT Surya Inti Gas
-          </h1>
-          <ul className="space-y-3">
-            {HIGHLIGHTS.map((h) => {
-              const Icon = h.icon
-              return (
-                <li key={h.text} className="flex items-center gap-3 text-sm">
-                  <span className="flex size-9 items-center justify-center rounded-lg bg-white/10">
-                    <Icon className="size-4" />
-                  </span>
-                  {h.text}
-                </li>
-              )
-            })}
-          </ul>
+    <div className="relative flex min-h-screen flex-col items-center justify-center overflow-hidden bg-gradient-to-br from-slate-50 via-blue-50 to-indigo-100 px-4 py-10 dark:from-slate-950 dark:via-slate-900 dark:to-indigo-950">
+      {/* soft background: two glows and a fine dot grid */}
+      <div aria-hidden className="pointer-events-none absolute -left-32 -top-32 size-[28rem] rounded-full bg-primary/20 blur-3xl" />
+      <div aria-hidden className="pointer-events-none absolute -bottom-40 -right-24 size-[30rem] rounded-full bg-indigo-400/20 blur-3xl dark:bg-indigo-500/10" />
+      <div aria-hidden className="pointer-events-none absolute inset-0 opacity-[0.35] [background-image:radial-gradient(hsl(var(--primary)/0.18)_1px,transparent_1px)] [background-size:22px_22px] dark:opacity-20" />
+
+      <main className="relative w-full max-w-[400px]">
+        <div className="mb-6 flex flex-col items-center text-center">
+          <div className="mb-4 flex size-16 items-center justify-center rounded-2xl bg-white shadow-lg shadow-primary/10 ring-1 ring-black/5 dark:bg-slate-900 dark:ring-white/10">
+            <img src={logo} alt="STOCKWISE" className="size-10 object-contain" />
+          </div>
+          <h1 className="text-2xl font-semibold tracking-tight text-slate-900 dark:text-white">STOCKWISE</h1>
+          <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">Inventory Intelligence System · PT Surya Inti Gas</p>
         </div>
-        <p className="relative text-xs text-sidebar-foreground/60">STOCKWISE · {new Date().getFullYear()}</p>
-      </div>
 
-      <div className="flex items-center justify-center p-6">
-        <div className="w-full max-w-sm space-y-6">
-          <div className="text-center lg:hidden">
-            <Logo className="justify-center [&_img]:h-10 [&_img]:w-10" />
-          </div>
-          <div>
-            <h2 className="text-xl font-semibold">Sign in to STOCKWISE</h2>
-            <p className="text-sm text-muted-foreground">Use the account given by the warehouse admin.</p>
-          </div>
+        <div className="overflow-hidden rounded-2xl border border-white/60 bg-white/85 shadow-xl shadow-slate-900/5 backdrop-blur-sm dark:border-white/10 dark:bg-slate-900/80">
+          <div className="h-1 bg-gradient-to-r from-primary via-indigo-500 to-sky-400" />
+          <form onSubmit={onSubmit} className="space-y-5 p-7" noValidate>
+            <div>
+              <h2 className="text-lg font-semibold text-slate-900 dark:text-white">Sign in</h2>
+              <p className="text-sm text-muted-foreground">Use the account given by your administrator.</p>
+            </div>
 
-          <form onSubmit={onSubmit} className="space-y-4" noValidate>
             <div className="space-y-1.5">
               <Label htmlFor="username">Username / Email</Label>
-              <Input
-                id="username"
-                autoComplete="username"
-                autoFocus
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                required
-              />
+              <div className="relative">
+                <User aria-hidden className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+                <Input id="username" className="h-11 pl-9" autoComplete="username" autoFocus placeholder="e.g. fauzan"
+                  value={username} onChange={(e) => setUsername(e.target.value)} onKeyUp={watchCaps} required />
+              </div>
             </div>
+
             <div className="space-y-1.5">
               <Label htmlFor="password">Password</Label>
-              <PasswordInput
-                id="password"
-                autoComplete="current-password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                required
-              />
+              <div className="relative">
+                <Lock aria-hidden className="pointer-events-none absolute left-3 top-1/2 z-10 size-4 -translate-y-1/2 text-muted-foreground" />
+                <PasswordInput id="password" className="h-11 pl-9" autoComplete="current-password" placeholder="••••••••"
+                  value={password} onChange={(e) => setPassword(e.target.value)} onKeyUp={watchCaps} required />
+              </div>
+              {capsLock && <p className="text-xs font-medium text-amber-600 dark:text-amber-400">Caps Lock is on.</p>}
             </div>
 
             {error && (
-              <p role="alert" className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">
-                {error}
+              <p role="alert" className="flex items-start gap-2 rounded-lg border border-destructive/20 bg-destructive/10 px-3 py-2.5 text-sm text-destructive">
+                <AlertCircle className="mt-0.5 size-4 shrink-0" /> {error}
               </p>
             )}
 
-            <Button type="submit" className="w-full" disabled={submitting}>
-              {submitting ? 'Processing…' : 'In'}
+            <Button type="submit" className="h-11 w-full text-sm font-semibold shadow-md shadow-primary/25" disabled={submitting}>
+              {submitting ? <><Loader2 className="size-4 animate-spin" /> Signing in…</> : <><LogIn className="size-4" /> Sign in</>}
             </Button>
           </form>
         </div>
-      </div>
+
+        <ul className="mt-6 flex flex-wrap items-center justify-center gap-x-5 gap-y-2 text-xs text-slate-500 dark:text-slate-400">
+          {HIGHLIGHTS.map(({ icon: Icon, text }) => (
+            <li key={text} className="flex items-center gap-1.5"><Icon className="size-3.5 text-primary" /> {text}</li>
+          ))}
+        </ul>
+      </main>
+
+      <p className="relative mt-10 text-xs text-slate-400 dark:text-slate-500">© {new Date().getFullYear()} PT Surya Inti Gas · STOCKWISE</p>
     </div>
   )
 }

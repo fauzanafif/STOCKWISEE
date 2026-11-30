@@ -38,17 +38,17 @@ class WarehouseGateTest extends TestCase
 
         $this->getJson('/api/item-requests/requesters?q=bud')->assertOk()->assertJsonPath('data.0.name', 'Budi Santoso')->assertJsonPath('data.0.has_account', true);
         $line = ['deskripsi_barang' => 'kertas hvs a4', 'qty' => 2, 'satuan' => 'RIM'];
-        $made = $this->postJson('/api/item-requests', ['on_behalf' => ['employee_id' => $budi->id], 'lines' => [$line]])->assertCreated()->json('data');
+        $made = $this->postJson('/api/item-requests', ['needed_date' => '2026-12-31', 'on_behalf' => ['employee_id' => $budi->id], 'lines' => [$line]])->assertCreated()->json('data');
         $r = ItemRequest::find($made['id']);
         // it is Budi's request (he follows it in his account), typed by the admin; it starts the normal flow
         $this->assertSame([$budiUser->id, 'Budi Santoso', '0812', $admin->id, 'MENUNGGU'], [$r->requester_id, $r->requester_name, $r->requester_contact, $r->entered_by, $r->status]);
         $this->assertSame('ADMIN GUDANG', $made['entered_by_name']);
 
         // someone without an account, by name
-        $made = $this->postJson('/api/item-requests', ['on_behalf' => ['name' => 'Pak Tukang Las'], 'lines' => [$line]])->assertCreated()->json('data');
+        $made = $this->postJson('/api/item-requests', ['needed_date' => '2026-12-31', 'on_behalf' => ['name' => 'Pak Tukang Las'], 'lines' => [$line]])->assertCreated()->json('data');
         $this->assertSame([null, 'Pak Tukang Las'], [ItemRequest::find($made['id'])->requester_id, ItemRequest::find($made['id'])->requester_name]);
-        $this->postJson('/api/item-requests', ['on_behalf' => [], 'lines' => [$line]])->assertCreated(); // empty = for myself
-        $this->postJson('/api/item-requests', ['on_behalf' => ['employee_id' => null, 'name' => ''], 'lines' => [$line]])->assertStatus(422);
+        $this->postJson('/api/item-requests', ['needed_date' => '2026-12-31', 'on_behalf' => [], 'lines' => [$line]])->assertCreated(); // empty = for myself
+        $this->postJson('/api/item-requests', ['needed_date' => '2026-12-31', 'on_behalf' => ['employee_id' => null, 'name' => ''], 'lines' => [$line]])->assertStatus(422);
 
         // Budi sees it among his own requests
         $this->actingAs($budiUser);
@@ -57,7 +57,7 @@ class WarehouseGateTest extends TestCase
 
         // an employee may not make a request in someone else's name
         $this->actingAsRole('karyawan');
-        $this->postJson('/api/item-requests', ['on_behalf' => ['name' => 'Orang Lain'], 'lines' => [$line]])->assertForbidden();
+        $this->postJson('/api/item-requests', ['needed_date' => '2026-12-31', 'on_behalf' => ['name' => 'Orang Lain'], 'lines' => [$line]])->assertForbidden();
         $this->getJson('/api/item-requests/requesters?q=bud')->assertForbidden();
     }
 }

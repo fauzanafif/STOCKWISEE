@@ -36,19 +36,19 @@ describe('AnalyticsBody (part of the one Dashboard)', () => {
   it("shows every analysis under All, and only the chosen app's under its button", async () => {
     mockApi(['item.view'])
     const { unmount } = renderWithProviders(<AnalyticsBody module="all" />)
-    for (const title of ['Stock Condition', 'Procurement', 'Tracking', 'Stock Card']) {
+    for (const title of ['Inventory', 'Purchase', 'Tracking', 'Stock Card']) {
       expect(await screen.findByRole('heading', { level: 3, name: title })).toBeInTheDocument()
     }
     unmount()
     renderWithProviders(<AnalyticsBody module="purchase" />)
-    expect(await screen.findByRole('heading', { level: 3, name: 'Procurement' })).toBeInTheDocument()
-    expect(screen.queryByRole('heading', { level: 3, name: 'Stock Condition' })).not.toBeInTheDocument()
+    expect(await screen.findByRole('heading', { level: 3, name: 'Purchase' })).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { level: 3, name: 'Inventory' })).not.toBeInTheDocument()
   })
 
   it('has no Stock Card without the right to see items', async () => {
     mockApi([])
     renderWithProviders(<AnalyticsBody module="all" />)
-    expect(await screen.findByRole('heading', { level: 3, name: 'Stock Condition' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { level: 3, name: 'Inventory' })).toBeInTheDocument()
     expect(screen.queryByRole('heading', { level: 3, name: 'Stock Card' })).not.toBeInTheDocument()
   })
 })

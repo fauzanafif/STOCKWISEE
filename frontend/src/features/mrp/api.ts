@@ -4,7 +4,7 @@ import type { Paginated } from '@/types/inventory'
 
 /** Manufacturing: Bills of Materials and Manufacturing Orders. Every quantity is in the item's Base UOM. */
 export type BomStatus = 'DRAFT' | 'ACTIVE' | 'ARCHIVED'
-export type MoStatus = 'DRAFT' | 'CONFIRMED' | 'IN_PROGRESS' | 'TO_CLOSE' | 'DONE' | 'CANCELLED'
+export type MoStatus = 'DRAFT' | 'WAITING' | 'CONFIRMED' | 'IN_PROGRESS' | 'TO_CLOSE' | 'DONE' | 'CANCELLED'
 export type EntryKind = 'CONSUME' | 'OUTPUT' | 'SCRAP'
 type Variant = 'warning' | 'default' | 'success' | 'neutral' | 'danger'
 
@@ -16,6 +16,7 @@ export const BOM_STATUS: Record<BomStatus, { label: string; variant: Variant }> 
 
 export const MO_STATUS: Record<MoStatus, { label: string; variant: Variant }> = {
   DRAFT: { label: 'Draft', variant: 'neutral' },
+  WAITING: { label: 'Waiting approval', variant: 'warning' },
   CONFIRMED: { label: 'Confirmed', variant: 'default' },
   IN_PROGRESS: { label: 'In Progress', variant: 'warning' },
   TO_CLOSE: { label: 'To Close', variant: 'warning' },
@@ -41,6 +42,10 @@ export const MOVEMENT_LABEL: Record<string, string> = {
 
 export const ACTIVITY_LABEL: Record<string, string> = {
   CREATED: 'Created', UPDATED: 'Updated', ACTIVATED: 'Activated', ARCHIVED: 'Archived', DELETED: 'Deleted', REVISED_FROM: 'New revision',
+  SUBMITTED: 'Sent to approval', APPROVED_MANAGER: 'Approved by the Manager', APPROVED_DIRECTOR: 'Approved by the Direktur', RETURNED: 'Returned to draft',
+  COMPONENT_ADDED: 'Material added', COMPONENT_CHANGED: 'Material changed', COMPONENT_REMOVED: 'Material removed',
+  LEFTOVER_SET: 'Leftover material set', LEFTOVER_REMOVED: 'Leftover material removed',
+  COMPONENTS_REQUESTED: 'Components asked from the warehouse', RECEIPT_LINKED: 'Receipt linked', RECEIPT_UNLINKED: 'Receipt unlinked',
   CONFIRMED: 'Confirmed', STARTED: 'Production started', FINISHED: 'Marked as finished', REOPENED: 'Reopened', VALIDATED: 'Validated & posted',
   CANCELLED: 'Cancelled', REVERSED: 'Reversed', ACCURATE_RECORDED: 'Marked as entered in Accurate', SHORTAGE_REQUESTED: 'Shortage sent to Draft Purchase Request',
   ENTRY_CONSUME: 'Consumption recorded', ENTRY_OUTPUT: 'Output recorded', ENTRY_SCRAP: 'Scrap recorded', ENTRY_VOIDED: 'Entry voided',
@@ -58,13 +63,22 @@ export interface Bom {
   product_code: string | null
   product_name: string | null
   base_unit: string | null
+  /** how many of the product the components are for */
+  output_qty: number
   effective_date: string | null
   lines_count: number
 }
 
 export interface BomLine { id: number; item_id: number; code: string | null; description: string | null; qty: number; qty_text: string; base_unit: string | null; note: string | null; item_active: boolean }
 
+/** leftover material of a BoM: back to the warehouse, for output_qty of the product */
+export interface BomLeftover { id: number; item_id: number; code: string | null; description: string | null; qty: number; qty_text: string; base_unit: string | null; note: string | null }
+/** leftover material of an MO: the BoM's plan, as changed on the MO, and what came in with Receipts */
+export interface MoLeftover { id: number; item_id: number; code: string | null; description: string | null; base_unit: string | null; from_bom: boolean; planned: number; qty: number; changed: boolean; note: string | null; received: number }
+
 export interface BomDetail extends Bom {
+  leftovers?: BomLeftover[]
+  leftovers_ready?: boolean
   notes: string | null
   created_by_name: string | null
   created_at: string | null
@@ -86,8 +100,9 @@ export interface Mo {
   product_code: string | null
   product_name: string | null
   base_unit: string | null
-  bom_code: string
-  bom_revision: number
+  /** null: made without a BoM */
+  bom_code: string | null
+  bom_revision: number | null
   planned_qty: number
   output_qty: number
   consumed_qty: number
@@ -122,6 +137,8 @@ export interface MoComponent {
   scrapped: number
   shortage: number
   is_extra: boolean
+  /** added by hand (not a BoM line) */
+  is_manual: boolean
   /** handed over by the warehouse (Item Request → Delivery Order) / asked so far */
   issued: number
   requested: number
@@ -130,6 +147,9 @@ export interface MoComponent {
   accurate_qty: number | null
   accurate_synced_at: string | null
 }
+
+/** A component being bought: where it is (for this MO, or in another open Draft Purchase Request). */
+export interface MoPurchase { item_id: number; code: string | null; qty: number; unit: string | null; stage: string; open: boolean; mine: boolean; draft_id: number; draft_number: string; ppb_id: number | null; no_ppb: string | null; po_id: number | null; po_number: string | null }
 
 export interface MoEntry {
   id: number
@@ -174,9 +194,26 @@ export interface MoMovement {
 
 type Step = { at: string | null; by: string | null }
 
+/** The approval of a Manufacturing / Disassembly Order: Manager, then Direktur, before anything starts. */
+export interface OrderApproval {
+  /** whose turn it is; null when it is not waiting */
+  stage: 'MANAGER' | 'DIREKTUR' | null
+  can_decide: boolean
+  /** a Direktur deciding at the Manager's step */
+  skips_manager: boolean
+  submitted: Step
+  manager: Step
+  director: Step
+  return_note: string | null
+}
+
+/** "BOM/26/XI/001 rev 2", or without a BoM */
+export const bomText = (o: { bom_code: string | null; bom_revision: number | null }) => (o.bom_code ? `${o.bom_code} rev ${o.bom_revision}` : 'Without BoM')
+
 export interface MoDetail extends Mo {
   notes: string | null
-  mrp_bom_id: number
+  mrp_bom_id: number | null
+  approval: OrderApproval | null
   bom_status: BomStatus | null
   bom_changed: boolean
   created_by_name: string | null
@@ -185,6 +222,9 @@ export interface MoDetail extends Mo {
   cancel_reason: string | null
   accurate_refs: string | null
   components: MoComponent[]
+  leftovers?: MoLeftover[]
+  leftovers_ready?: boolean
+  purchases?: MoPurchase[]
   entries: MoEntry[]
   movements: MoMovement[]
   activity: Activity[]
@@ -192,7 +232,7 @@ export interface MoDetail extends Mo {
   gate: import('@/components/WarehouseGatePanel').GateInfo
 }
 
-export interface MrpItem { id: number; code: string; description: string; unit: string | null; available: number; stock_known: boolean; active_bom_id: number | null }
+export interface MrpItem { id: number; code: string; description: string; unit: string | null; available: number; stock_known: boolean; active_bom_id: number | null; location?: string | null }
 export interface MrpUnit { unit_id: number; code: string; ratio: number }
 
 export interface MrpDashboard {
@@ -239,8 +279,8 @@ export function useMo(id: number) {
   })
 }
 
-export function useMrpDashboard() {
-  return useQuery({ queryKey: ['mrp', 'dashboard'], queryFn: async () => (await api.get<{ data: MrpDashboard }>('/api/mrp/dashboard')).data.data })
+export function useMrpDashboard(enabled = true) {
+  return useQuery({ enabled, queryKey: ['mrp', 'dashboard'], queryFn: async () => (await api.get<{ data: MrpDashboard }>('/api/mrp/dashboard')).data.data })
 }
 
 export function useMrpItems(q: string, enabled = true) {
@@ -275,7 +315,7 @@ export function useMrpReport<T = Record<string, unknown>>(type: ReportType, para
 
 // ------------------------------------------------------------------ mutations
 
-export interface BomPayload { item_id?: number; name?: string | null; effective_date?: string | null; notes?: string | null; lines: { item_id: number; qty: string; note?: string | null }[] }
+export interface BomPayload { item_id?: number; output_qty?: string; name?: string | null; effective_date?: string | null; notes?: string | null; lines: { item_id: number; qty: string; note?: string | null }[]; leftovers?: { item_id: number; qty: string; note?: string | null }[] }
 
 export function useSaveBom() {
   const qc = useQueryClient()
@@ -298,7 +338,7 @@ export function useBomStep(id: number) {
   }
 }
 
-export interface MoPayload { item_id?: number; bom_id?: number; planned_qty?: string; planned_start?: string | null; planned_finish?: string | null; responsible_id?: number | null; priority?: 'NORMAL' | 'URGENT'; notes?: string | null }
+export interface MoPayload { item_id?: number; bom_id?: number; without_bom?: boolean; components?: { item_id: number; qty: string }[]; leftovers?: { item_id: number; qty: string }[]; planned_qty?: string; planned_start?: string | null; planned_finish?: string | null; responsible_id?: number | null; priority?: 'NORMAL' | 'URGENT'; notes?: string | null }
 
 export function useSaveMo() {
   const qc = useQueryClient()
@@ -316,7 +356,13 @@ export function useMoStep(id: number) {
   const onSuccess = (data: MoDetail) => { qc.setQueryData(['mrp', 'mos', id], data); void qc.invalidateQueries({ queryKey: ['mrp'] }) }
   const post = async (path: string, body?: Record<string, unknown>) => (await api.post<{ data: MoDetail }>(`/api/mrp/productions/${id}/${path}`, body ?? {})).data.data
   return {
-    confirm: useMutation({ mutationFn: () => post('confirm'), onSuccess }),
+    /** sends it to approval */
+    confirm: useMutation({ mutationFn: (note?: string | null) => post('confirm', { note }), onSuccess }),
+    decide: useMutation({ mutationFn: (d: { action: 'APPROVE' | 'RETURN'; note: string | null }) => post('decide', d), onSuccess }),
+    addComponent: useMutation({ mutationFn: (d: { item_id: number; qty: string; note: string | null }) => post('components', d), onSuccess }),
+    setLeftover: useMutation({ mutationFn: (d: { item_id: number; qty: string; note: string | null }) => post('leftovers', d), onSuccess }),
+    removeLeftover: useMutation({ mutationFn: async (leftoverId: number) => (await api.delete<{ data: MoDetail }>(`/api/mrp/productions/${id}/leftovers/${leftoverId}`)).data.data, onSuccess }),
+    removeComponent: useMutation({ mutationFn: async (componentId: number) => (await api.delete<{ data: MoDetail }>(`/api/mrp/productions/${id}/components/${componentId}`)).data.data, onSuccess }),
     start: useMutation({ mutationFn: () => post('start'), onSuccess }),
     finish: useMutation({ mutationFn: () => post('finish'), onSuccess }),
     reopen: useMutation({ mutationFn: (note?: string | null) => post('reopen', { note }), onSuccess }),

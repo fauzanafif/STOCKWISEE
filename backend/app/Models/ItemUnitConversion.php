@@ -12,7 +12,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  */
 class ItemUnitConversion extends Model
 {
-    protected $fillable = ['item_id', 'unit_id', 'ratio', 'base_unit_id', 'created_by'];
+    protected $fillable = ['item_id', 'unit_id', 'ratio', 'mode', 'base_unit_id', 'source', 'source_ref', 'created_by'];
 
     protected function casts(): array
     {

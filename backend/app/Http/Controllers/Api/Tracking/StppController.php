@@ -21,7 +21,7 @@ class StppController extends Controller
         $query = StppTransaction::query()->with('item:id,code', 'unit:id,code', 'outNpbg:id,no_npbg')
             ->orderByRaw('sheet_no IS NULL')->orderByDesc('sheet_no')->orderByDesc('id');
         $request->whenFilled('status', fn ($v) => $query->where('status', strtoupper((string) $v)));
-        if ($s = $request->string('search')->trim()->value()) {
+        foreach (\App\Support\LooseSearch::words($request->string('search')->value()) as $s) {
             $query->where(fn ($q) => $q->where('number', 'like', "%{$s}%")->orWhere('serial_no_raw', 'like', "%{$s}%")
                 ->orWhere('description_raw', 'like', "%{$s}%")->orWhere('holder_name_raw', 'like', "%{$s}%")
                 ->orWhere('placement_raw', 'like', "%{$s}%")->orWhere('out_npbg_no', 'like', "%{$s}%")
@@ -57,8 +57,13 @@ class StppController extends Controller
     /** Choices of the inputs (Excel "Dropdown List": Peminta, Penempatan) — values already used. */
     public function options(): JsonResponse
     {
+        // "VALEN" and "valen " are one choice (MySQL grouped them so; PostgreSQL keeps them apart): merged here,
+        // the spelling used most often shown, the most used choices first
         $used = fn (string $col) => StppTransaction::whereNotNull($col)->where($col, '<>', '')
-            ->selectRaw("{$col} as v, count(*) n")->groupBy($col)->orderByDesc('n')->limit(300)->pluck('v');
+            ->selectRaw("{$col} as v, count(*) n")->groupBy($col)->get()
+            ->groupBy(fn ($r) => mb_strtoupper(trim((string) $r->v)))
+            ->map(fn ($g) => ['v' => trim((string) $g->sortByDesc('n')->first()->v), 'n' => $g->sum('n')])
+            ->sortBy([['n', 'desc'], ['v', 'asc']])->take(300)->pluck('v')->values();
 
         return response()->json(['data' => ['holders' => $used('holder_name_raw'), 'placements' => $used('placement_raw'),
             'units' => $used('unit_raw'), 'descriptions' => $used('description_raw')]]);
@@ -124,7 +129,7 @@ class StppController extends Controller
             ->selectSub(StppTransaction::select('description_raw')->whereColumn('serial_no_raw', 'm.serial_no_raw')->orderBy('id')->limit(1), 'description')
             ->selectSub(StppTransaction::select('qty')->whereColumn('serial_no_raw', 'm.serial_no_raw')->orderBy('id')->limit(1), 'qty')
             ->selectSub(StppTransaction::select('unit_raw')->whereColumn('serial_no_raw', 'm.serial_no_raw')->orderBy('id')->limit(1), 'unit');
-        if ($s = $request->string('search')->trim()->value()) {
+        foreach (\App\Support\LooseSearch::words($request->string('search')->value()) as $s) {
             $q->where(fn ($w) => $w->where('m.serial_no_raw', 'like', "%{$s}%")->orWhere('m.requester', 'like', "%{$s}%")
                 ->orWhere('m.npbg_no', 'like', "%{$s}%")->orWhere('m.note', 'like', "%{$s}%"));
         }

@@ -53,7 +53,7 @@ class PersonalTodoTest extends TestCase
         // stuck on a card it may start empty, ready to be written on
         $id = $this->postJson('/api/dashboard-notes', ['anchor' => 'inventory:/npbg', 'layout' => ['x' => 40, 'y' => 120.4, 'w' => 240, 'h' => 200, 'open' => true, 'junk' => 1]])
             ->assertCreated()->assertJsonPath('data.anchor', 'inventory:/npbg')->json('data.id');
-        $this->assertSame(['x' => 40, 'y' => 120, 'w' => 240, 'h' => 200, 'open' => true], $this->getJson('/api/dashboard-notes')->json('data.0.layout'));
+        $this->assertEquals(['x' => 40, 'y' => 120, 'w' => 240, 'h' => 200, 'open' => true], $this->getJson('/api/dashboard-notes')->json('data.0.layout')); // key order is not meaning (MySQL's JSON reorders keys)
 
         // moved and closed; emptied, it is still a card note
         $this->putJson("/api/dashboard-notes/{$id}", ['layout' => ['x' => 300, 'y' => 10, 'w' => 260, 'h' => 180, 'open' => false], 'body' => ''])->assertOk()
@@ -80,7 +80,7 @@ class PersonalTodoTest extends TestCase
         $a = $this->actingAsRole('karyawan', ['username' => 'a']);
         $layout = ['v' => 1, 'cards' => [['id' => 'notes', 'w' => 2, 'h' => 3, 'hidden' => false], ['id' => 'sys:request_verify', 'w' => 1, 'h' => 1, 'hidden' => true]]];
         $this->putJson('/api/preferences/dashboard:home', ['value' => $layout])->assertOk();
-        $this->assertSame($layout, $this->getJson('/api/preferences/dashboard:home')->json('data'));
+        $this->assertEquals($layout, $this->getJson('/api/preferences/dashboard:home')->json('data')); // key order is not meaning (MySQL's JSON reorders keys)
 
         $this->actingAsRole('karyawan', ['username' => 'b']);
         $this->getJson('/api/preferences/dashboard:home')->assertJsonPath('data', null);

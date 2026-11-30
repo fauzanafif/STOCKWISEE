@@ -152,7 +152,7 @@ class NpbgVerificationService
                 exceptUserId: $user->id,
             );
 
-            return $verification->fresh();
+            return $verification->fresh();                      
         });
     }
 

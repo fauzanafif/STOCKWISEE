@@ -24,7 +24,7 @@ class ItemForecastTest extends TestCase
 
     private function ppb(Item $item, string $no, float $qty): Ppb
     {
-        return Ppb::create(['accurate_reqid' => crc32($no), 'accurate_seq' => 1, 'no_ppb' => $no, 'tgl_ppb' => '2026-10-25', 'kode_barang' => $item->code,
+        return Ppb::create(['accurate_reqid' => crc32($no) % 2_000_000_000 /* Accurate (Firebird) INTEGER range */, 'accurate_seq' => 1, 'no_ppb' => $no, 'tgl_ppb' => '2026-10-25', 'kode_barang' => $item->code,
             'deskripsi_barang' => 'X', 'kuantitas' => $qty, 'satuan' => 'PCS', 'status' => 'OPEN', 'qty_dipesan' => 0, 'qty_diterima' => 0, 'peminta' => 'BUDI']);
     }
 

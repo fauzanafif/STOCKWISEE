@@ -156,6 +156,12 @@ class ReminderController extends Controller
         if ($can(PurchaseOrderService::DIRECTOR)) {
             $add('po_quote_pick', ['po'], fn () => $this->poLines(PoDraftService::waiting()->where('quote_stage', 'MENUNGGU_DIREKTUR'), 'quote_submitted_at', '/purchase-orders/penawaran?tab=direktur'),
                 'penawaran harga menunggu Anda pilih vendornya', '/purchase-orders/penawaran?tab=direktur', 'blue', 1);
+            // a Draft Purchase Information sent to the Direktur: pick a vendor per item, then approve
+            if (\Illuminate\Support\Facades\Schema::hasColumn('price_list_drafts', 'submitted_at')) {
+                $add('pi_pick', ['po'], fn () => \App\Models\PriceListDraft::where('status', \App\Models\PriceListDraft::WAITING)->with('submitter:id,name')->get()
+                    ->map(fn ($d) => ['label' => $d->number, 'sub' => $d->submitter?->name ?? '', 'to' => "/approvals?sel=PI-{$d->id}", 'since' => $d->submitted_at]),
+                    'Purchase Information menunggu Anda pilih vendornya', '/approvals', 'blue', 1);
+            }
         }
 
         if ($can('ppb.create')) {
@@ -169,11 +175,11 @@ class ReminderController extends Controller
         }
         if ($can('po.create')) {
             $add('po_draft', ['po', 'ppb'], fn () => $this->poLines(PoDraftService::waiting()->whereNull('quote_stage'), 'created_at', '/purchase-orders/siap-po'),
-                'item PPB disetujui, masukkan ke Penawaran Harga', '/purchase-orders/siap-po', 'indigo', 2);
-            $add('po_quotation', ['po'], fn () => $this->poLines(PoDraftService::waiting()->where('quote_stage', 'PENAWARAN'), 'updated_at', '/purchase-orders/penawaran'),
-                'barang di Penawaran Harga, belum diajukan ke Direktur', '/purchase-orders/penawaran', 'amber', 2);
-            $add('po_chosen', ['po'], fn () => $this->poLines(PoDraftService::waiting()->where('quote_stage', 'DIPILIH'), 'updated_at', '/purchase-orders/draft'),
-                'vendor dipilih Direktur, buat Draft PO', '/purchase-orders/draft', 'emerald', 1);
+                'item PPB disetujui, buat PO (vendor & harga dari Purchase Information)', '/purchase-orders/siap-po', 'indigo', 2);
+            $add('po_quotation', ['po'], fn () => $this->poLines(PoDraftService::waiting()->where('quote_stage', 'PENAWARAN'), 'updated_at', '/purchase-orders/siap-po'),
+                'barang di Price Quotation lama, belum dibuatkan PO', '/purchase-orders/siap-po', 'amber', 2);
+            $add('po_chosen', ['po'], fn () => $this->poLines(PoDraftService::waiting()->where('quote_stage', 'DIPILIH'), 'updated_at', '/purchase-orders/siap-po'),
+                'vendor dipilih Direktur, buat PO', '/purchase-orders/siap-po', 'emerald', 1);
             $add('po_returned', ['po'], fn () => PurchaseOrder::with('vendor:id,name')->whereNull('accurate_po_id')->where('status', 'DRAFT')->get()
                 ->filter(fn ($po) => PurchaseOrderService::approvalStatus($po) === 'DIKEMBALIKAN')
                 ->map(fn ($po) => ['label' => $po->number, 'sub' => $po->vendor?->name, 'to' => "/purchase-orders/{$po->id}", 'since' => $po->updated_at]),

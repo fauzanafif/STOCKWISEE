@@ -29,13 +29,27 @@ class Ri extends Model
     }
 
     /** Where the RI comes from: PO, BEKAS (used goods back), MANUAL (anything else), ACCURATE (an Accurate RI without PO). */
-    public const SOURCES = ['PO', 'BEKAS', 'MANUAL'];
+    /** MO: leftover material of a Manufacturing Order back to the warehouse (the receipt is the MO's) */
+    public const SOURCES = ['PO', 'BEKAS', 'MANUAL', 'MO'];
 
     /** The source as SQL — rows from before the `sumber` column read it from their PO link. */
     public static function sourceSql(): string
     {
         return "COALESCE(sumber, CASE WHEN accurate_po_item_id IS NOT NULL OR COALESCE(no_po, '') <> '' THEN 'PO'"
             ." WHEN accurate_apinvoice_id IS NULL THEN 'MANUAL' ELSE 'ACCURATE' END)";
+    }
+
+    /** What a receipt row made in stock, as SQL: the quantity kept on it, else quantity × its ratio (rows from before). */
+    public static function stockSql(): string
+    {
+        $ratio = 'ri.kuantitas * COALESCE(ri.unit_ratio, 1)';
+
+        return \App\Support\SchemaCache::hasColumn('ri', 'stock_qty') ? "COALESCE(ri.stock_qty, {$ratio})" : $ratio;
+    }
+
+    public function packages()
+    {
+        return $this->hasMany(RiPackageCount::class)->orderBy('seq');
     }
 
     /** The line that keeps the proof photos / documents of its RI (the first line of the same no_ri). */

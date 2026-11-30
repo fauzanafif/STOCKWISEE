@@ -23,8 +23,8 @@ class InventoryController extends Controller
 
         $request->whenFilled('warehouse_id', fn ($v) => $query->where('inventory.warehouse_id', $v));
         $request->whenFilled('item_id', fn ($v) => $query->where('inventory.item_id', $v));
-        if ($s = $request->string('search')->trim()->value()) {
-            $query->where(fn ($q) => $q->where('items.code', 'like', "%{$s}%")->orWhereLoose('items.description', $s));
+        foreach (\App\Support\LooseSearch::words($request->string('search')->value()) as $s) {
+            $query->where(fn ($q) => $q->where('items.code', 'like', "%{$s}%")->orWhereLoose('items.description', $s)->orWhereIn('items.id', \App\Models\ItemAlias::itemIds($s)));
         }
         $request->whenFilled('stock_known', fn ($v) => $query->where('inventory.stock_known', filter_var($v, FILTER_VALIDATE_BOOL)));
 

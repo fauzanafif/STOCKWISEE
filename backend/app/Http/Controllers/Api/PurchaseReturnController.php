@@ -8,6 +8,7 @@ use App\Models\PurchaseReturnLine;
 use App\Models\Ri;
 use App\Models\TrackingPhoto;
 use App\Services\PurchaseReturnService;
+use App\Support\Prices;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
@@ -28,7 +29,7 @@ class PurchaseReturnController extends Controller
             ->withSum('lines as total_qty', 'qty')
             ->with('lines:id,purchase_return_id,deskripsi_barang,qty,satuan'); // the list shows what was returned, with its qty
         $request->whenFilled('status', fn ($v) => $query->where('status', strtoupper((string) $v)));
-        if ($s = $request->string('search')->trim()->value()) {
+        foreach (\App\Support\LooseSearch::words($request->string('search')->value()) as $s) {
             $query->where(fn ($q) => $q->where('number', 'like', "%{$s}%")->orWhere('no_ri', 'like', "%{$s}%")
                 ->orWhere('no_po', 'like', "%{$s}%")->orWhere('vendor', 'like', "%{$s}%")
                 ->orWhereHas('lines', fn ($l) => $l->where('deskripsi_barang', 'like', "%{$s}%")->orWhere('kode_barang', 'like', "%{$s}%")));
@@ -48,8 +49,12 @@ class PurchaseReturnController extends Controller
     {
         $q = $request->string('q')->trim()->value();
         $rows = Ri::query()->whereNotNull('no_ri')
-            ->when($q !== '', fn ($w) => $w->where(fn ($x) => $x->where('no_ri', 'like', "%{$q}%")->orWhere('vendor', 'like', "%{$q}%")
-                ->orWhere('no_po', 'like', "%{$q}%")->orWhere('deskripsi_barang', 'like', "%{$q}%")->orWhere('kode_barang', 'like', "%{$q}%")))
+            ->when($q !== '', function ($w) use ($q) {
+                foreach (\App\Support\LooseSearch::words($q) as $s) {
+                    $w->where(fn ($x) => $x->where('no_ri', 'like', "%{$s}%")->orWhere('vendor', 'like', "%{$s}%")
+                        ->orWhere('no_po', 'like', "%{$s}%")->orWhere('deskripsi_barang', 'like', "%{$s}%")->orWhere('kode_barang', 'like', "%{$s}%"));
+                }
+            })
             ->selectRaw('no_ri, MAX(tgl_ri) as tgl_ri, MAX(vendor) as vendor, MAX(no_po) as no_po, COUNT(*) as line_count')
             ->groupBy('no_ri')->orderByRaw('MAX(tgl_ri) DESC, MAX(id) DESC')->limit(15)->get();
 
@@ -70,7 +75,7 @@ class PurchaseReturnController extends Controller
         return response()->json(['data' => [
             'no_ri' => $noRi, 'tgl_ri' => $first->tgl_ri?->toDateString(), 'vendor' => $first->vendor,
             'no_po' => Ri::where('no_ri', $noRi)->whereNotNull('no_po')->value('no_po'),
-            'lines' => $this->service->riLines($noRi),
+            'lines' => $this->service->riLines($noRi)->map(fn (array $l) => ['harga_satuan' => Prices::purchase($request->user()) ? $l['harga_satuan'] : null] + $l),
         ]]);
     }
 
@@ -107,7 +112,7 @@ class PurchaseReturnController extends Controller
             'note' => $r->note,
             'lines' => $r->lines->map(fn (PurchaseReturnLine $l) => [
                 'id' => $l->id, 'ri_id' => $l->ri_id, 'kode_barang' => $l->kode_barang, 'deskripsi_barang' => $l->deskripsi_barang,
-                'qty' => $l->qty, 'satuan' => $l->satuan, 'harga_satuan' => $l->harga_satuan, 'ri_qty' => $l->ri_qty,
+                'qty' => $l->qty, 'satuan' => $l->satuan, 'harga_satuan' => Prices::purchase(request()->user()) ? $l->harga_satuan : null, 'ri_qty' => $l->ri_qty,
             ]),
             'ri_id' => Ri::where('no_ri', $r->no_ri)->orderBy('id')->value('id'),
             'created_by_name' => $r->creator?->name, 'created_at' => $iso($r->created_at),
@@ -165,7 +170,7 @@ class PurchaseReturnController extends Controller
             'reason' => $r->reason,
             'lines_count' => $r->lines_count ?? $lines?->count() ?? 0,
             'total_qty' => (float) ($r->total_qty ?? $lines?->sum('qty') ?? 0),
-            'total_value' => $lines ? round($lines->sum(fn ($l) => $l->qty * (float) $l->harga_satuan), 2) : null,
+            'total_value' => $lines && Prices::purchase(request()->user()) ? round($lines->sum(fn ($l) => $l->qty * (float) $l->harga_satuan), 2) : null,
             // the returned items with their qty (list)
             'items' => $lines ? $lines->map(fn ($l) => ['deskripsi_barang' => $l->deskripsi_barang, 'qty' => (float) $l->qty, 'satuan' => $l->satuan])->values() : [],
         ];

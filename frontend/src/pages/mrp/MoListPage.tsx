@@ -4,8 +4,9 @@ import { Factory, Loader2, Plus, X } from 'lucide-react'
 import { useAuth } from '@/auth/AuthContext'
 import { apiErrorMessage } from '@/lib/api'
 import { toast } from '@/lib/notify'
-import { MO_STATUS, fmtDate, fmtQty, useMos, useMrpUsers, useSaveMo, type Mo, type MoDetail, type MrpItem } from '@/features/mrp/api'
-import { MoStatusBadge, MrpItemPicker, Tabs } from '@/components/mrp/MrpParts'
+import { MO_STATUS, bomText, fmtDate, fmtQty, useMos, useMrpUsers, useSaveMo, type Mo, type MoDetail, type MrpItem } from '@/features/mrp/api'
+import { BomPicker, MoStatusBadge, MrpItemPicker, Tabs } from '@/components/mrp/MrpParts'
+import { MaterialRows, SourceChoice, leftoverLines, materialLines, type MaterialRow, type OrderSource } from '@/components/mrp/OrderParts'
 import { PageHeader } from '@/components/PageHeader'
 import { DataTable, type Column } from '@/components/DataTable'
 import { useInfiniteRows } from '@/components/InfiniteRows'
@@ -19,12 +20,12 @@ import { Select } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
 
 type Scope = 'open' | 'done' | 'all'
-const SCOPE: Record<Scope, string | undefined> = { open: 'DRAFT,CONFIRMED,IN_PROGRESS,TO_CLOSE', done: 'DONE,CANCELLED', all: undefined }
+const SCOPE: Record<Scope, string | undefined> = { open: 'DRAFT,WAITING,CONFIRMED,IN_PROGRESS,TO_CLOSE', done: 'DONE,CANCELLED', all: undefined }
 
 const columns: Column<Mo>[] = [
   {
     key: 'product', header: 'Finished product',
-    cell: (m) => <div className="leading-tight"><div className="font-medium">{m.product_name}</div><div className="text-xs text-muted-foreground">{m.product_code} · {m.bom_code} rev {m.bom_revision}</div></div>,
+    cell: (m) => <div className="leading-tight"><div className="font-medium">{m.product_name}</div><div className="text-xs text-muted-foreground">{m.product_code} · {bomText(m)}</div></div>,
   },
   { key: 'number', header: 'MO', cell: (m) => <div className="flex items-center gap-1.5 whitespace-nowrap text-[13px]">{m.number}{m.priority === 'URGENT' && <Badge variant="danger">Urgent</Badge>}</div> },
   { key: 'qty', header: 'Planned / Output', className: 'text-right', cell: (m) => <span className="whitespace-nowrap tabular-nums">{fmtQty(m.planned_qty, 2)} / <b>{fmtQty(m.output_qty, 2)}</b> <span className="text-muted-foreground">{m.base_unit}</span></span> },
@@ -36,7 +37,7 @@ const columns: Column<Mo>[] = [
   },
 ]
 
-/** New Manufacturing Order: a product with an active BoM and how many to make (in its Base UOM). */
+/** New Manufacturing Order: a product and how many to make (in its Base UOM), from its active BoM or without one; materials may be added to either. */
 export function MoFormModal({ open, onClose, mo }: { open: boolean; onClose: () => void; mo?: MoDetail }) {
   const navigate = useNavigate()
   const save = useSaveMo()
@@ -50,15 +51,27 @@ export function MoFormModal({ open, onClose, mo }: { open: boolean; onClose: () 
   const [priority, setPriority] = useState<'NORMAL' | 'URGENT'>(mo?.priority ?? 'NORMAL')
   const [notes, setNotes] = useState(mo?.notes ?? '')
   const [err, setErr] = useState<string | null>(null)
+  // a new MO: from a BoM (its product follows) or without one; the materials typed in
+  const [from, setFrom] = useState<OrderSource>('BOM')
+  const [bom, setBom] = useState<{ id: number; code: string; revision: number; output: number } | null>(null)
+  const [materials, setMaterials] = useState<MaterialRow[]>([])
+  const withoutBom = !mo && from === 'NONE'
+  const clear = () => { setProduct(null); setBom(null); setMaterials([]) }
 
   const submit = () => {
     setErr(null)
-    if (!product) return setErr('Select the finished product.')
+    if (!product) return setErr(mo || withoutBom ? 'Select the finished product.' : 'Select the BoM.')
     if (!(Number(qty.replace(',', '.')) > 0)) return setErr('Planned quantity must be more than 0.')
+    const { lines, error } = materialLines(materials)
+    if (error) return setErr(error)
+    if (withoutBom && lines.length === 0) return setErr('Without a BoM, add at least one material.')
+    // without a BoM the estimated leftover of each material is asked (0 when none)
+    const left = withoutBom ? leftoverLines(materials) : { lines: [], error: null }
+    if (left.error) return setErr(left.error)
     save.mutate({
       id: mo?.id,
       data: {
-        ...(mo ? {} : { item_id: product.id }),
+        ...(mo ? {} : { ...(withoutBom ? { item_id: product.id, without_bom: true } : { bom_id: bom!.id }), components: lines, ...(left.lines.length ? { leftovers: left.lines } : {}) }),
         planned_qty: qty.replace(',', '.').trim(), planned_start: start || null, planned_finish: finish || null,
         responsible_id: resp ? Number(resp) : null, priority, notes: notes.trim() || null,
       },
@@ -69,20 +82,24 @@ export function MoFormModal({ open, onClose, mo }: { open: boolean; onClose: () 
   }
 
   return (
-    <Modal open={open} onClose={onClose} form title={mo ? `Edit ${mo.number}` : 'New Manufacturing Order'}
+    <Modal open={open} onClose={onClose} form className="max-w-6xl" title={mo ? `Edit ${mo.number}` : 'New Manufacturing Order'}
       footer={<><Button variant="outline" size="sm" onClick={onClose}>Cancel</Button><Button size="sm" disabled={save.isPending} onClick={submit}>{save.isPending && <Loader2 className="size-4 animate-spin" />} {mo ? 'Save' : 'Create'}</Button></>}>
+      {!mo && <SourceChoice value={from} onChange={(v) => { if (v !== from) { setFrom(v); clear(); setErr(null) } }} />}
       <div className="grid gap-3 sm:grid-cols-2">
         <div className="space-y-1 sm:col-span-2">
-          <span className="text-xs text-muted-foreground">Finished product</span>
+          <span className="text-xs text-muted-foreground">{mo || withoutBom ? 'Finished product' : 'BoM'}</span>
           {product ? (
             <div className="flex items-center justify-between gap-2 rounded-md border px-3 py-2">
-              <div><div className="font-medium">{product.description}</div><div className="text-xs text-muted-foreground">{product.code} · {product.unit}</div></div>
-              {!mo && <Button variant="ghost" size="sm" onClick={() => setProduct(null)}><X className="size-4" /></Button>}
+              <div><div className="font-medium">{product.description}</div><div className="text-xs text-muted-foreground">{product.code} · {product.unit}{bom ? ` · ${bom.code} rev ${bom.revision}` : ''}</div></div>
+              {!mo && <Button variant="ghost" size="sm" aria-label="Change" onClick={clear}><X className="size-4" /></Button>}
             </div>
-          ) : <MrpItemPicker onlyWithBom placeholder="Search a product with an active BoM…" onPick={(it: MrpItem) => setProduct({ id: it.id, code: it.code, description: it.description, unit: it.unit })} />}
+          ) : withoutBom
+            ? <MrpItemPicker placeholder="Search a product…" onPick={(it: MrpItem) => setProduct({ id: it.id, code: it.code, description: it.description, unit: it.unit })} />
+            : <BomPicker onPick={(b) => { setBom({ id: b.id, code: b.code, revision: b.revision, output: b.output_qty ?? 1 }); if (!qty.trim() && (b.output_qty ?? 1) !== 1) setQty(String(b.output_qty)); setProduct({ id: b.item_id, code: b.product_code, description: b.product_name, unit: b.base_unit }) }} />}
         </div>
         <label className="space-y-1"><span className="text-xs text-muted-foreground">Planned quantity {product?.unit ? `(${product.unit})` : ''}</span>
-          <Input inputMode="decimal" value={qty} onChange={(e) => setQty(e.target.value)} /></label>
+          <Input inputMode="decimal" value={qty} onChange={(e) => setQty(e.target.value)} />
+          {bom && bom.output !== 1 && Number(qty.replace(',', '.')) > 0 && <span className="block text-xs text-muted-foreground">1 BoM makes {fmtQty(bom.output)} {product?.unit}: this is {fmtQty(Number(qty.replace(',', '.')) / bom.output)} × the BoM</span>}</label>
         <label className="space-y-1"><span className="text-xs text-muted-foreground">Priority</span>
           <Select value={priority} onChange={(e) => setPriority(e.target.value as 'NORMAL' | 'URGENT')}><option value="NORMAL">Normal</option><option value="URGENT">Urgent</option></Select></label>
         <label className="space-y-1"><span className="text-xs text-muted-foreground">Planned start</span><Input type="date" value={start} onChange={(e) => setStart(e.target.value)} /></label>
@@ -91,6 +108,10 @@ export function MoFormModal({ open, onClose, mo }: { open: boolean; onClose: () 
           <Select value={resp} onChange={(e) => setResp(e.target.value)}><option value="">Me</option>{(users.data ?? []).map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}</Select></label>
         <label className="space-y-1 sm:col-span-2"><span className="text-xs text-muted-foreground">Notes</span><Textarea rows={2} value={notes} maxLength={2000} onChange={(e) => setNotes(e.target.value)} /></label>
       </div>
+      {!mo && product && <MaterialRows rows={materials} onChange={setMaterials} productId={product.id} title={withoutBom ? 'Materials' : 'Additional materials (optional)'}
+        hint={withoutBom ? "The total needed for this MO, in each item's Base UOM, and the estimated leftover of each that goes back to the warehouse (0 when none). More can be added later." : "The total needed for this MO, in each item's Base UOM. More can be added later."}
+        leftover={withoutBom}
+        picker={(onPick, exclude) => <MrpItemPicker placeholder="Add a material…" exclude={exclude} onPick={onPick} />} />}
       {err && <p className="mt-3 text-sm text-destructive">{err}</p>}
     </Modal>
   )

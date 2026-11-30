@@ -1,18 +1,20 @@
 import { useMemo, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { Ban, CheckCircle2, ClipboardCheck, FileCheck2, Loader2, Pencil, Play, Plus, RotateCcw, Trash2, Undo2, X } from 'lucide-react'
+import { Ban, CheckCircle2, ClipboardCheck, FileCheck2, Loader2, Pencil, Play, Plus, RotateCcw, Send, Trash2, Undo2, X } from 'lucide-react'
 import { useAuth } from '@/auth/AuthContext'
 import { apiErrorMessage } from '@/lib/api'
 import { toast } from '@/lib/notify'
-import { DSA_ACTIVITY, DSA_KIND, DSA_MOVEMENT, useDsa, useDsaStep, useDsaUnits, type DsaDetail, type DsaEntry, type DsaKind } from '@/features/disassembly/api'
-import { fmtDate, fmtDateTime, fmtQty, newClientKey } from '@/features/mrp/api'
+import { DSA_ACTIVITY, DSA_KIND, DSA_MOVEMENT, useDsa, useDsaStep, useDsaUnits, type DsaComponent, type DsaDetail, type DsaEntry, type DsaKind } from '@/features/disassembly/api'
+import { bomText, fmtDate, fmtDateTime, fmtQty, newClientKey } from '@/features/mrp/api'
+import { ApprovalPanel, MaterialModal, NoteModal } from '@/components/mrp/OrderParts'
 import { Qty, Tabs, Warn } from '@/components/mrp/MrpParts'
-import { DsaStatusBadge } from '@/components/disassembly/DsaParts'
+import { DsaItemPicker, DsaStatusBadge } from '@/components/disassembly/DsaParts'
 import { DsaFormModal } from '@/pages/disassembly/DisassemblyListPage'
 import { WarehouseGatePanel } from '@/components/WarehouseGatePanel'
 import { BackLink } from '@/components/BackLink'
 import { DetailFallback } from '@/components/DetailFallback'
 import { Activity, DocPage, DocSection, FieldGrid, MetaList } from '@/components/doc/DocLayout'
+import { Chatter } from '@/components/documents/Chatter'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -88,7 +90,10 @@ function FinishModal({ order, onClose }: { order: DsaDetail; onClose: () => void
   const [err, setErr] = useState<string | null>(null)
   const n = Number(qty.replace(',', '.'))
   const rows = order.components.filter((c) => !c.is_extra).map((c) => {
-    const expected = c.qty_per_unit * (n > 0 ? n : 0)
+    // the share of the plan, when the per unit is not exact (10 for 3): the server counts the same
+    const exact = Math.abs(c.qty_per_unit * order.planned_qty - c.planned) < 1e-9
+    const done = n > 0 ? n : 0
+    const expected = exact ? c.qty_per_unit * done : done >= order.planned_qty ? c.planned : Math.floor((c.planned * done * 100) / order.planned_qty + 1e-9) / 100
     return { ...c, expected, gap: Math.round((expected - c.accounted) * 1e6) / 1e6 }
   })
   const short = rows.filter((r) => r.gap > 0)
@@ -205,7 +210,9 @@ export function DisassemblyDetailPage() {
   const step = useDsaStep(Number(id))
   const [tab, setTab] = useState<Tab>('overview')
   const [entry, setEntry] = useState<{ kind: DsaKind; itemId?: number; qty?: number } | null>(null)
-  const [ask, setAsk] = useState<'cancel' | 'reverse' | 'accurate' | 'finish' | null>(null)
+  const [ask, setAsk] = useState<'cancel' | 'reverse' | 'accurate' | 'finish' | 'submit' | null>(null)
+  // a component being added ('new') or changed
+  const [material, setMaterial] = useState<DsaComponent | 'new' | null>(null)
   const [editing, setEditing] = useState(false)
   const onError = (e: unknown) => toast.fromError(e, apiErrorMessage(e))
 
@@ -224,7 +231,12 @@ export function DisassemblyDetailPage() {
       step.voidEntry.mutate(e.id, { onSuccess: () => toast.success('Entry voided.'), onError })
   }
   const go = (m: { mutate: (v: undefined, opt: { onSuccess: () => void; onError: (e: unknown) => void }) => void }, msg: string) => m.mutate(undefined, { onSuccess: () => toast.success(msg), onError })
-  const open = ['DRAFT', 'CONFIRMED', 'IN_PROGRESS', 'TO_CLOSE'].includes(o.status)
+  const open = ['DRAFT', 'WAITING', 'CONFIRMED', 'IN_PROGRESS', 'TO_CLOSE'].includes(o.status)
+  const ownDraft = can('disassembly.confirm') || o.responsible_id === user?.id || o.created_by_id === user?.id
+  const editMaterials = o.status === 'DRAFT' ? can('disassembly.create') && ownDraft : ['CONFIRMED', 'IN_PROGRESS'].includes(o.status) && can('disassembly.confirm')
+  const removeMaterial = async (c: DsaComponent) => {
+    if (await confirmDialog({ message: `Remove ${c.code} from this order?`, danger: true })) step.removeComponent.mutate(c.component_id, { onSuccess: () => toast.success('Component removed.'), onError })
+  }
   const stock = o.source_stock
   const totals = o.components.reduce((s, c) => ({ good: s.good + c.good, scrap: s.scrap + c.scrap, missing: s.missing + c.missing, open: s.open + c.open }), { good: 0, scrap: 0, missing: 0, open: 0 })
   const goodCount = entries.good.filter((e) => !e.voided_at).length
@@ -235,12 +247,15 @@ export function DisassemblyDetailPage() {
       {o.status === 'DRAFT' && can('disassembly.create') && (can('disassembly.confirm') || o.responsible_id === user?.id || o.created_by_id === user?.id) &&
         <Button size="sm" variant="outline" onClick={() => setEditing(true)}><Pencil className="size-4" /> Edit</Button>}
       {o.status === 'DRAFT' && can('disassembly.confirm') && (
-        <Button size="sm" disabled={step.confirm.isPending} onClick={async () => {
-          if (await confirmDialog({ message: `Confirm ${o.number}? The plan is locked; then ask the ${fmtQty(o.planned_qty, 2)} ${o.base_unit} of ${o.product_code} from the warehouse (Item Request → Delivery Order).`, confirmLabel: 'Confirm' }))
-            go(step.confirm, 'Confirmed.')
-        }}><CheckCircle2 className="size-4" /> Confirm</Button>
+        <Button size="sm" disabled={step.confirm.isPending || o.components.length === 0} title={o.components.length === 0 ? 'Add a component first' : undefined} onClick={() => setAsk('submit')}>
+          <Send className="size-4" /> Send to approval</Button>
       )}
-      {o.status === 'CONFIRMED' && can('disassembly.record') && <Button size="sm" disabled={step.start.isPending} onClick={() => go(step.start, 'Disassembly started.')}><Play className="size-4" /> Start disassembly</Button>}
+      {o.status === 'CONFIRMED' && can('disassembly.record') && (() => {
+        // nobody takes apart what the warehouse has not handed over (Delivery Order): the backend refuses it too
+        const notYet = (o.source_stock?.issued ?? 0) < o.planned_qty
+        return <Button size="sm" disabled={step.start.isPending || notYet} title={notYet ? `Waiting for the warehouse handover (Delivery Order) of ${o.product_code}` : undefined}
+          onClick={() => go(step.start, 'Disassembly started.')}><Play className="size-4" /> Start disassembly</Button>
+      })()}
       {o.status === 'IN_PROGRESS' && can('disassembly.record') && <Button size="sm" onClick={() => setAsk('finish')}><ClipboardCheck className="size-4" /> Mark as finished</Button>}
       {o.status === 'TO_CLOSE' && can('disassembly.record') && <Button size="sm" variant="outline" disabled={step.reopen.isPending} onClick={() => step.reopen.mutate(null, { onSuccess: () => toast.success('Reopened.'), onError })}><RotateCcw className="size-4" /> Reopen</Button>}
       {o.status === 'TO_CLOSE' && can('disassembly.validate') && (
@@ -257,6 +272,7 @@ export function DisassemblyDetailPage() {
 
   return (
     <DocPage back={{ to: '/disassembly/orders', label: 'Disassembly Orders' }} kind="Disassembly Order" number={o.number}
+      chatter={<Chatter type="disassembly_order" id={o.id} />}
       status={<><DsaStatusBadge status={o.status} />
         {o.status === 'DONE' && o.posts_stock && (o.accurate_recorded ? <Badge variant="success">Entered in Accurate</Badge> : <Badge variant="warning">Not in Accurate</Badge>)}
         {o.reversed && <Badge variant="neutral">Reversed</Badge>}</>}
@@ -264,7 +280,7 @@ export function DisassemblyDetailPage() {
       aside={<>
         <DocSection title="Information">
           <MetaList items={[
-            { label: 'BoM', value: <Link to={`/mrp/boms/${o.mrp_bom_id}`} className="text-primary hover:underline">{o.bom_code} rev {o.bom_revision}</Link> },
+            { label: 'BoM', value: o.mrp_bom_id ? <Link to={`/mrp/boms/${o.mrp_bom_id}`} className="text-primary hover:underline">{bomText(o)}</Link> : 'Without BoM' },
             { label: 'Planned', value: `${fmtQty(o.planned_qty, 2)} ${o.base_unit}` },
             { label: 'Taken apart', value: o.done_qty !== null ? `${fmtQty(o.done_qty, 2)} ${o.base_unit}` : null, hidden: o.done_qty === null },
             { label: 'Source warehouse', value: o.source_warehouse },
@@ -280,8 +296,10 @@ export function DisassemblyDetailPage() {
         </DocSection>
       </>}>
 
+      <ApprovalPanel approval={o.approval} pending={step.decide.isPending}
+        onDecide={(action, note, done) => step.decide.mutate({ action, note }, { onSuccess: () => { toast.success(action === 'APPROVE' ? 'Approved.' : 'Returned to draft.'); done() }, onError })} />
       {o.bom_changed && open && <Warn>BoM {o.bom_code} rev {o.bom_revision} is no longer active. This order keeps its own copy of the components.</Warn>}
-      {o.status === 'DRAFT' && stock.shortage > 0 && <Warn tone="bad">Only {fmtQty(stock.free, 2)} {o.base_unit} of {o.product_code} are free in {o.source_warehouse} (need {fmtQty(o.planned_qty, 2)}). Confirmation will be refused.</Warn>}
+      {o.status === 'DRAFT' && stock.shortage > 0 && <Warn tone="bad">Only {fmtQty(stock.free, 2)} {o.base_unit} of {o.product_code} are free in {o.source_warehouse} (need {fmtQty(o.planned_qty, 2)}). It will be refused when sent to approval.</Warn>}
       {open && !stock.stock_known && <Warn>Stock of {o.product_code} in {o.source_warehouse} is not known in STOCKWISE yet (no Accurate sync / opening balance).</Warn>}
       {o.status === 'IN_PROGRESS' && totals.open > 0 && <Warn tone="info">{fmtQty(totals.open)} component unit(s) are not recorded yet. Record each as good, scrap or missing before finishing.</Warn>}
       {o.status === 'DONE' && o.posts_stock && !o.accurate_recorded && !o.reversed && <Warn tone="info">Posted in STOCKWISE only. Accurate remains the official stock: enter this disassembly in Accurate, then mark it as entered so the next sync does not count it twice.</Warn>}
@@ -323,18 +341,18 @@ export function DisassemblyDetailPage() {
       )}
 
       {tab === 'components' && (
-        <DocSection title="Components" flush>
+        <DocSection title="Components" flush actions={editMaterials && <Button size="sm" onClick={() => setMaterial('new')}><Plus className="size-4" /> Add component</Button>}>
           <div className="overflow-x-auto">
             <table className="w-full text-[13px]">
               <thead className="bg-slate-100 text-left text-xs text-slate-600"><tr>
                 <th className="px-3 py-2">Component</th><th className="px-3 py-2 text-right">Per unit</th><th className="px-3 py-2 text-right">Planned</th><th className="px-3 py-2 text-right">Expected</th>
-                <th className="px-3 py-2 text-right">Good</th><th className="px-3 py-2 text-right">Received (Receipt)</th><th className="px-3 py-2 text-right">Scrap</th><th className="px-3 py-2 text-right">Missing</th><th className="px-3 py-2 text-right">Not recorded</th>{recording && <th className="w-36" />}
+                <th className="px-3 py-2 text-right">Good</th><th className="px-3 py-2 text-right">Received (Receipt)</th><th className="px-3 py-2 text-right">Scrap</th><th className="px-3 py-2 text-right">Missing</th><th className="px-3 py-2 text-right">Not recorded</th>{recording && <th className="w-36" />}{editMaterials && <th className="w-20" />}
               </tr></thead>
               <tbody>
                 {o.components.map((c) => (
                   <tr key={c.component_id} className="border-t">
-                    <td className="px-3 py-2"><div className="font-medium">{c.description}</div><div className="text-xs text-muted-foreground">{c.code} · {c.base_unit}{c.is_extra ? ' · outside BoM' : ''}</div></td>
-                    <td className="px-3 py-2 text-right tabular-nums">{fmtQty(c.qty_per_unit)}</td>
+                    <td className="px-3 py-2"><div className="font-medium">{c.description}</div><div className="text-xs text-muted-foreground">{c.code} · {c.base_unit}{c.is_extra ? ' · outside the plan' : c.is_manual && o.mrp_bom_id ? ' · added' : ''}</div></td>
+                    <td className="px-3 py-2 text-right tabular-nums">{c.is_manual ? '–' : fmtQty(c.qty_per_unit)}</td>
                     <td className="px-3 py-2 text-right tabular-nums">{fmtQty(c.planned)}</td>
                     <td className="px-3 py-2 text-right font-medium tabular-nums">{fmtQty(c.expected)}</td>
                     <td className="px-3 py-2 text-right tabular-nums text-emerald-700">{fmtQty(c.good)}</td>
@@ -343,12 +361,15 @@ export function DisassemblyDetailPage() {
                     <td className="px-3 py-2 text-right tabular-nums">{fmtQty(c.missing)}</td>
                     <td className={cn('px-3 py-2 text-right tabular-nums', c.open > 0 ? 'font-semibold text-red-700' : c.over > 0 ? 'text-amber-700' : 'text-muted-foreground')}>{c.open > 0 ? fmtQty(c.open) : c.over > 0 ? `+${fmtQty(c.over)}` : '0'}</td>
                     {recording && <td className="px-2 py-2 text-right">{c.open > 0 && <Button size="sm" variant="outline" onClick={() => setEntry({ kind: 'GOOD', itemId: c.item_id, qty: c.open })}>Record as good</Button>}</td>}
+                    {editMaterials && <td className="whitespace-nowrap px-1 text-right">{c.is_manual && <>
+                      <Button variant="ghost" size="sm" aria-label={`Change ${c.code}`} onClick={() => setMaterial(c)}><Pencil className="size-4" /></Button>
+                      <Button variant="ghost" size="sm" aria-label={`Remove ${c.code}`} disabled={step.removeComponent.isPending} onClick={() => void removeMaterial(c)}><Trash2 className="size-4" /></Button></>}</td>}
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
-          <p className="border-t px-4 py-2 text-xs text-muted-foreground">All quantities in each component's Base UOM. Expected = per unit × quantity taken apart (the plan until finished).</p>
+          <p className="border-t px-4 py-2 text-xs text-muted-foreground">All quantities in each component's Base UOM. Expected = per unit × quantity taken apart (the plan until finished); an added component its share of the total.</p>
         </DocSection>
       )}
 
@@ -425,6 +446,14 @@ export function DisassemblyDetailPage() {
           if (await confirmDialog({ message: `Reverse ${o.number}? The recovered components leave stock and the product returns to ${o.source_warehouse}.`, danger: true, confirmLabel: 'Reverse' }))
             step.reverse.mutate(t, { onSuccess: () => { toast.success('Reversed.'); setAsk(null) }, onError })
         }} />}
+      {material && <MaterialModal title={material === 'new' ? `Add component · ${o.number}` : `Change ${material.code}`} pending={step.addComponent.isPending}
+        item={material === 'new' ? undefined : { id: material.item_id, code: material.code, description: material.description, unit: material.base_unit }} qty={material === 'new' ? undefined : material.planned}
+        exclude={[o.item_id, ...o.components.filter((c) => !c.is_extra).map((c) => c.item_id)]} onClose={() => setMaterial(null)}
+        picker={(onPick, exclude) => <DsaItemPicker placeholder="Search item code or name…" exclude={exclude} onPick={onPick} />}
+        onSubmit={(d, fail) => step.addComponent.mutate(d, { onSuccess: () => { toast.success('Component saved.'); setMaterial(null) }, onError: (e) => fail(apiErrorMessage(e)) })} />}
+      {ask === 'submit' && <NoteModal title={`Send ${o.number} to approval?`} label="Note (optional)" confirmLabel="Send" pending={step.confirm.isPending} onClose={() => setAsk(null)}
+        description="The Manager, then the Direktur approve it; the disassembly can start after that. The plan is locked meanwhile."
+        onSubmit={(note) => step.confirm.mutate(note, { onSuccess: () => { toast.success('Sent to approval.'); setAsk(null) }, onError })} />}
     </DocPage>
   )
 }

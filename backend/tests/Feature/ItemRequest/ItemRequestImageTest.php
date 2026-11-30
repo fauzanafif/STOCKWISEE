@@ -20,8 +20,10 @@ class ItemRequestImageTest extends TestCase
 
     public function test_images_go_with_the_request_from_the_form_to_everyone_on_it(): void
     {
-        $body = ['lines' => [['deskripsi_barang' => 'kran air bocor', 'qty' => 1]]];
+        $body = ['needed_date' => '2026-12-31', 'lines' => [['deskripsi_barang' => 'kran air bocor', 'qty' => 1]]];
         $this->actingAsRole('karyawan', ['name' => 'SITI']);
+        // when it is needed is always asked
+        $this->postJson('/api/item-requests', ['lines' => $body['lines']])->assertStatus(422)->assertJsonValidationErrors('needed_date');
         $this->postJson('/api/item-requests', $body + ['images' => array_fill(0, 4, self::PNG)])->assertStatus(422)->assertJsonValidationErrors('images');
         $this->postJson('/api/item-requests', $body + ['images' => ['data:text/plain;base64,aGk=']])->assertStatus(422);
         $this->assertSame(0, ItemRequest::count(), 'a bad image refuses the whole request');
@@ -45,7 +47,7 @@ class ItemRequestImageTest extends TestCase
         $link = $this->postJson('/api/item-request-links', ['label' => 'Umum', 'form_type' => 'UMUM'])->assertCreated()->json('data');
         app('auth')->forgetGuards();
 
-        $sent = $this->postJson("/api/public/item-request/{$link['token']}", ['session' => $this->linkSession($link['token'], 'ANDI'), 'images' => [self::PNG],
+        $sent = $this->postJson("/api/public/item-request/{$link['token']}", ['needed_date' => '2026-12-31', 'session' => $this->linkSession($link['token'], 'ANDI'), 'images' => [self::PNG],
             'lines' => [['deskripsi_barang' => 'lampu', 'qty' => 2]]])->assertCreated()->json('data');
         $this->getJson("/api/public/request-status?tokens={$sent['track_token']}")->assertJsonPath('data.0.images', ['img1']);
         $this->get("/api/public/request-status/image?token={$sent['track_token']}&slot=img1")->assertOk();
@@ -55,9 +57,9 @@ class ItemRequestImageTest extends TestCase
     public function test_each_item_has_its_own_images_beside_its_name(): void
     {
         $this->actingAsRole('karyawan', ['name' => 'SITI']);
-        $this->postJson('/api/item-requests', ['lines' => [['deskripsi_barang' => 'kran', 'qty' => 1, 'images' => array_fill(0, 4, self::PNG)]]])
+        $this->postJson('/api/item-requests', ['needed_date' => '2026-12-31', 'lines' => [['deskripsi_barang' => 'kran', 'qty' => 1, 'images' => array_fill(0, 4, self::PNG)]]])
             ->assertStatus(422)->assertJsonValidationErrors('lines.0.images');
-        $req = $this->postJson('/api/item-requests', ['lines' => [
+        $req = $this->postJson('/api/item-requests', ['needed_date' => '2026-12-31', 'lines' => [
             ['deskripsi_barang' => 'kran air', 'qty' => 1, 'images' => [self::PNG, self::PNG]],
             ['deskripsi_barang' => 'selang', 'qty' => 2],
         ]])->assertCreated()->json('data');
@@ -87,7 +89,7 @@ class ItemRequestImageTest extends TestCase
     {
         $item = \App\Models\Item::factory()->create(['code' => 'ATK.0009', 'description' => 'KERTAS HVS A4 70 GSM', 'is_active' => true]);
         $this->actingAsRole('karyawan');
-        $req = $this->postJson('/api/item-requests', ['lines' => [['deskripsi_barang' => 'kertas putih buat print', 'qty' => 2]]])->assertCreated()->json('data');
+        $req = $this->postJson('/api/item-requests', ['needed_date' => '2026-12-31', 'lines' => [['deskripsi_barang' => 'kertas putih buat print', 'qty' => 2]]])->assertCreated()->json('data');
         $line = $req['lines'][0]['id'];
         $this->actingAsRole('admin_gudang');
         $this->putJson("/api/item-requests/{$req['id']}/lines/{$line}/match", ['item_id' => $item->id])->assertOk();

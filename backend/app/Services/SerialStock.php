@@ -15,6 +15,14 @@ use Illuminate\Validation\ValidationException;
  */
 class SerialStock
 {
+    /** SUM(h.SNSIGN * h.QUANTITY), Accurate's upper-case columns quoted by the driver (PostgreSQL folds unquoted names to lower case). */
+    private static function net(): string
+    {
+        $g = DB::getQueryGrammar();
+
+        return "SUM({$g->wrap('h.SNSIGN')} * {$g->wrap('h.QUANTITY')})";
+    }
+
     /**
      * @return list<array{serial:string, source:string, expired:?string}>
      */
@@ -26,7 +34,7 @@ class SerialStock
                 ->join('accurate_snhistory as h', 'h.SNID', '=', 's.SNID')
                 ->where('s.ITEMNO', $code)
                 ->groupBy('s.SNID', 's.SERIALNUMBER', 's.EXPIREDDATE')
-                ->havingRaw('SUM(h.SNSIGN * h.QUANTITY) > 0')
+                ->havingRaw(self::net().' > 0')
                 ->orderBy('s.SERIALNUMBER')
                 ->get(['s.SERIALNUMBER as serial', 's.EXPIREDDATE as expired']);
             foreach ($rows as $r) {
@@ -129,7 +137,7 @@ class SerialStock
         if (Schema::hasTable('accurate_serialnumbers') && Schema::hasTable('accurate_snhistory')) {
             $acc = DB::table('accurate_serialnumbers as s')->leftJoin('accurate_snhistory as h', 'h.SNID', '=', 's.SNID')
                 ->where('s.ITEMNO', $code)->groupBy('s.SNID', 's.SERIALNUMBER', 's.EXPIREDDATE')
-                ->get(['s.SERIALNUMBER as serial', 's.EXPIREDDATE as expired', DB::raw('COALESCE(SUM(h.SNSIGN * h.QUANTITY), 0) as net')]);
+                ->get(['s.SERIALNUMBER as serial', 's.EXPIREDDATE as expired', DB::raw('COALESCE('.self::net().', 0) as net')]);
             foreach ($acc as $r) {
                 $put((string) $r->serial, ['source' => 'ACCURATE', 'expired' => $r->expired ? substr((string) $r->expired, 0, 10) : null,
                     'status' => (float) $r->net > 0 ? 'IN_STOCK' : 'OUT']);

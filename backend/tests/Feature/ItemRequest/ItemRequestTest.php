@@ -48,12 +48,12 @@ class ItemRequestTest extends TestCase
         $glove = $this->item('MAI.0366', 'SARUNG TANGAN SAFETY KERJA - LOKAL', 0);
 
         $karyawan = $this->actingAsRole('karyawan', ['name' => 'BUDI']);
-        $req = $this->postJson('/api/item-requests', ['divisi' => 'MAINTENANCE', 'needed_date' => '2026-10-25', 'lines' => [
+        $req = $this->postJson('/api/item-requests', ['needed_date' => '2026-12-31', 'divisi' => 'MAINTENANCE', 'needed_date' => '2026-10-25', 'lines' => [
             ['deskripsi_barang' => 'mata gerenda potong besi 4 inch', 'qty' => 5, 'satuan' => 'PCS'],
             ['deskripsi_barang' => 'sarung tangan safety', 'qty' => 2, 'satuan' => 'PSG', 'note' => 'ukuran L'],
             ['deskripsi_barang' => 'kopi sachet', 'qty' => 1],
         ]])->assertCreated()->assertJsonPath('data.status', 'MENUNGGU')->assertJsonPath('data.requester_name', 'BUDI')->json('data');
-        $this->assertMatchesRegularExpression('#^REQ/\d{2}/[IVX]+/001$#', $req['number']);
+        $this->assertMatchesRegularExpression('#^REQ/[IVX]+/\d{2}/001$#', $req['number']);
         $this->assertSame([], $req['lines'][0]['recommendations'], 'a karyawan never sees the stock recommendations');
 
         // the karyawan sees only their own; admin sees everything with 5 recommendations per open line
@@ -101,6 +101,7 @@ class ItemRequestTest extends TestCase
         $this->postJson("/api/public/item-request/{$link['token']}/login", ['username' => 'nobody', 'password' => 'x'])->assertStatus(422);
         $session = $this->linkSession($link['token'], 'ANDI');
         $body['session'] = $session;
+        $body['needed_date'] = '2026-12-31';
         $num = $this->postJson("/api/public/item-request/{$link['token']}", $body)->assertCreated()->json('data.number');
         $r = ItemRequest::with('lines')->sole();
         // the requester is the signed-in account, not a name typed in
@@ -141,11 +142,11 @@ class ItemRequestTest extends TestCase
 
         $line = ['lines' => [['deskripsi_barang' => 'pulpen hitam', 'qty' => 2]]];
         // a requester sending "urgent" anyway is ignored; nor can the sender switch the form — the link decides
-        $this->postJson("/api/public/item-request/{$atk['token']}", ['session' => $this->linkSession($atk['token'], 'A'), 'urgency' => 'URGENT'] + $line)->assertCreated();
-        $this->postJson("/api/public/item-request/{$atk['token']}", ['session' => $this->linkSession($atk['token'], 'B'), 'form_type' => 'MANUFAKTUR'] + $line)->assertCreated();
+        $this->postJson("/api/public/item-request/{$atk['token']}", ['needed_date' => '2026-12-31', 'session' => $this->linkSession($atk['token'], 'A'), 'urgency' => 'URGENT'] + $line)->assertCreated();
+        $this->postJson("/api/public/item-request/{$atk['token']}", ['needed_date' => '2026-12-31', 'session' => $this->linkSession($atk['token'], 'B'), 'form_type' => 'MANUFAKTUR'] + $line)->assertCreated();
         // a session is for its own link only
-        $this->postJson("/api/public/item-request/{$mtc['token']}", ['session' => $this->linkSession($atk['token'], 'X')] + $line)->assertStatus(419);
-        $this->postJson("/api/public/item-request/{$mtc['token']}", ['session' => $this->linkSession($mtc['token'], 'C'), 'form_detail' => 'Forklift FD30'] + $line)->assertCreated();
+        $this->postJson("/api/public/item-request/{$mtc['token']}", ['needed_date' => '2026-12-31', 'session' => $this->linkSession($atk['token'], 'X')] + $line)->assertStatus(419);
+        $this->postJson("/api/public/item-request/{$mtc['token']}", ['needed_date' => '2026-12-31', 'session' => $this->linkSession($mtc['token'], 'C'), 'form_detail' => 'Forklift FD30'] + $line)->assertCreated();
 
         $rows = ItemRequest::orderBy('id')->get()->keyBy('requester_name');
         $this->assertSame(['ATK', null], [$rows['A']->form_type, $rows['A']->urgency]);
@@ -179,16 +180,16 @@ class ItemRequestTest extends TestCase
 
         // in the app, a karyawan picks the form
         $this->actingAsRole('karyawan');
-        $this->postJson('/api/item-requests', ['form_type' => 'DISTRIBUSI', 'form_detail' => 'W 8552 QB'] + $line)->assertCreated()
+        $this->postJson('/api/item-requests', ['needed_date' => '2026-12-31', 'form_type' => 'DISTRIBUSI', 'form_detail' => 'W 8552 QB'] + $line)->assertCreated()
             ->assertJsonPath('data.form_label', 'Permintaan Distribusi')->assertJsonPath('data.divisi', 'DISTRIBUSI');
-        $this->postJson('/api/item-requests', ['form_type' => 'LAINNYA'] + $line)->assertStatus(422);
+        $this->postJson('/api/item-requests', ['needed_date' => '2026-12-31', 'form_type' => 'LAINNYA'] + $line)->assertStatus(422);
 
         // like the form via link: name / HP / divisi come from Data Pekerja
         $karyawan = $this->actingAsRole('karyawan');
         $dept = \App\Models\Department::create(['name' => 'HELPER']);
         \App\Models\Employee::create(['name' => 'Aan Pekerja', 'is_active' => true, 'user_id' => $karyawan->id, 'department_id' => $dept->id, 'phone_wa' => '081234']);
         $this->getJson('/api/item-requests/my-profile')->assertOk()->assertJsonPath('data.name', 'Aan Pekerja')->assertJsonPath('data.contact', '081234')->assertJsonPath('data.divisi', 'HELPER');
-        $made = $this->postJson('/api/item-requests', ['form_type' => 'ATK'] + $line)->assertCreated()->json('data.id');
+        $made = $this->postJson('/api/item-requests', ['needed_date' => '2026-12-31', 'form_type' => 'ATK'] + $line)->assertCreated()->json('data.id');
         $this->assertSame(['Aan Pekerja', '081234', 'HELPER'], array_values(ItemRequest::find($made)->only('requester_name', 'requester_contact', 'divisi')));
 
         // each requester once in the "Pemohon" filter
@@ -201,7 +202,7 @@ class ItemRequestTest extends TestCase
     public function test_requester_can_cancel_while_waiting_and_others_cannot_see_it(): void
     {
         $this->actingAsRole('karyawan');
-        $id = $this->postJson('/api/item-requests', ['lines' => [['deskripsi_barang' => 'air galon', 'qty' => 2]]])->json('data.id');
+        $id = $this->postJson('/api/item-requests', ['needed_date' => '2026-12-31', 'lines' => [['deskripsi_barang' => 'air galon', 'qty' => 2]]])->json('data.id');
         $this->actingAsRole('karyawan');
         $this->getJson("/api/item-requests/{$id}")->assertForbidden();
         $this->postJson("/api/item-requests/{$id}/cancel")->assertForbidden();

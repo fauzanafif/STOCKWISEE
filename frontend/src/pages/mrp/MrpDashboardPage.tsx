@@ -7,7 +7,7 @@ import { cn } from '@/lib/utils'
 import { Badge } from '@/components/ui/badge'
 
 const SHOWN = 8
-const STATUSES: MoStatus[] = ['DRAFT', 'CONFIRMED', 'IN_PROGRESS', 'TO_CLOSE', 'DONE', 'CANCELLED']
+const STATUSES: MoStatus[] = ['DRAFT', 'WAITING', 'CONFIRMED', 'IN_PROGRESS', 'TO_CLOSE', 'DONE', 'CANCELLED']
 
 /** One to-do group: the first orders, a link to the whole filtered list. Hidden when empty. */
 function Group({ title, query, to }: { title: string; query: { status?: string; not_in_accurate?: boolean }; to: string }) {
@@ -39,11 +39,11 @@ function Group({ title, query, to }: { title: string; query: { status?: string; 
 export function MrpDashboardBody({ counts = true }: { counts?: boolean }) {
   const { data, isLoading } = useMrpDashboard()
   const c = data?.counts
-  const nothing = !!data && !c?.TO_CLOSE && !c?.IN_PROGRESS && !c?.CONFIRMED && !c?.DRAFT && !data.not_in_accurate && !data.boms.draft
+  const nothing = !!data && !c?.TO_CLOSE && !c?.IN_PROGRESS && !c?.CONFIRMED && !c?.WAITING && !c?.DRAFT && !data.not_in_accurate && !data.boms.draft
 
   return (
     <div className="space-y-4">
-      {counts && <div className="grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-7">
+      {counts && <div className="grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-8">
         {STATUSES.map((st) => (
           <Link key={st} to={`/mrp/orders?status=${st}`} className={cn(COUNT_TILE, 'transition-colors hover:bg-muted/40')}>
             <div className="text-xs font-medium text-muted-foreground">{MO_STATUS[st].label}</div>
@@ -61,7 +61,8 @@ export function MrpDashboardBody({ counts = true }: { counts?: boolean }) {
         <Group title="To close" query={{ status: 'TO_CLOSE' }} to="/mrp/orders?status=TO_CLOSE" />
         <Group title="In progress" query={{ status: 'IN_PROGRESS' }} to="/mrp/orders?status=IN_PROGRESS" />
         <Group title="Ready to start" query={{ status: 'CONFIRMED' }} to="/mrp/orders?status=CONFIRMED" />
-        <Group title="Draft, to confirm" query={{ status: 'DRAFT' }} to="/mrp/orders?status=DRAFT" />
+        <Group title="Waiting for approval" query={{ status: 'WAITING' }} to="/mrp/orders?status=WAITING" />
+        <Group title="Draft, to send to approval" query={{ status: 'DRAFT' }} to="/mrp/orders?status=DRAFT" />
         <Group title="Done, not yet entered in Accurate" query={{ not_in_accurate: true }} to="/mrp/orders?not_in_accurate=1" />
         {(data?.boms.draft ?? 0) > 0 && (
           <TodoSection title="Draft BoMs">

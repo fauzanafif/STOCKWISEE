@@ -40,6 +40,9 @@ function mockApi(permissions: string[], data: FlowOpname) {
 
 const render = () => renderWithProviders(<Routes><Route path="/stock-opnames/:id" element={<OpnameRoute />} /></Routes>, { route: '/stock-opnames/5' })
 
+// the notes panel has its own tests
+vi.mock('@/components/documents/Chatter', () => ({ Chatter: () => null }))
+
 describe('OpnameWorkspacePage', () => {
   beforeEach(() => localStorage.setItem('stockwise_token', 't'))
   afterEach(() => { vi.restoreAllMocks(); localStorage.clear() })
@@ -90,7 +93,7 @@ describe('OpnameWorkspacePage', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Recount (1)' }))
     const dialog = await screen.findByRole('dialog')
     const send = within(dialog).getByRole('button', { name: 'Request Recount' })
-    expect(send).toBeDisabled() // a reason is required
+    expect(send).toBeEnabled() // the reason is optional (backend: picking the lines is enough)
     await userEvent.type(within(dialog).getByRole('textbox'), 'selisih besar')
     await userEvent.click(send)
     expect(request).toHaveBeenCalledWith({ url: '/api/stock-opnames/5/recount', method: 'post', data: { line_ids: [11], reason: 'selisih besar' } })

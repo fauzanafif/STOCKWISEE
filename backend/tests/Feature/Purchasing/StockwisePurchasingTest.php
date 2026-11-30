@@ -43,7 +43,7 @@ class StockwisePurchasingTest extends TestCase
     private function requestToPpb(float $qty, string $no): array
     {
         $this->actingAsRole('karyawan');
-        $req = $this->postJson('/api/item-requests', ['lines' => [['deskripsi_barang' => 'kertas', 'qty' => $qty]]])->json('data');
+        $req = $this->postJson('/api/item-requests', ['needed_date' => '2026-12-31', 'lines' => [['deskripsi_barang' => 'kertas', 'qty' => $qty]]])->json('data');
         $this->actingAsRole('admin_gudang');
         $this->postJson("/api/item-requests/{$req['id']}/process", ['lines' => [$req['lines'][0]['id'] => ['item_id' => $this->item->id]]])->assertOk();
         $this->actingAsRole('direktur');
@@ -57,6 +57,7 @@ class StockwisePurchasingTest extends TestCase
 
     public function test_stockwise_ppb_two_steps_then_po_by_the_direktur_then_ri_in_parts(): void
     {
+        config(['stockwise.po_requires_pi' => false]); // the older quotation flow: its price comes from the quotation
         [$reqId, $ppbId] = $this->requestToPpb(5, 'PPB/SW/001');
         $this->getJson("/api/ppb/{$ppbId}")->assertJsonPath('data.approval.status', 'MENUNGGU')->assertJsonPath('data.approval.step', 'MANAGER');
 
@@ -214,7 +215,7 @@ class StockwisePurchasingTest extends TestCase
         $other = Item::factory()->create(['code' => 'ATK.0002', 'description' => 'PULPEN', 'is_active' => true]);
         // a Request Barang without stock → its line in the list; Restock of another item → a Safety Stock line
         $this->actingAsRole('karyawan', ['name' => 'SITI']);
-        $req = $this->postJson('/api/item-requests', ['lines' => [['deskripsi_barang' => 'kertas', 'qty' => 3]]])->json('data');
+        $req = $this->postJson('/api/item-requests', ['needed_date' => '2026-12-31', 'lines' => [['deskripsi_barang' => 'kertas', 'qty' => 3]]])->json('data');
         $this->actingAsRole('admin_gudang');
         $this->postJson("/api/item-requests/{$req['id']}/process", ['lines' => [$req['lines'][0]['id'] => ['item_id' => $this->item->id]]])->assertOk();
         $this->actingAsRole('direktur');
@@ -251,6 +252,7 @@ class StockwisePurchasingTest extends TestCase
 
     public function test_draft_po_compares_vendor_prices_and_makes_one_po_per_vendor(): void
     {
+        config(['stockwise.po_requires_pi' => false]); // the older quotation flow: its price comes from the quotation
         [, $ppbId] = $this->requestToPpb(5, 'PPB/SW/009');
         $this->actingAsRole('direktur');
         $this->postJson("/api/ppb/{$ppbId}/approval", ['action' => 'APPROVE'])->assertOk();

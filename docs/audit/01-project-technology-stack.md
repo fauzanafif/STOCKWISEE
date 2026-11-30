@@ -31,7 +31,7 @@
 | Files | Local disk (`Storage::disk('local')`) for photos, signatures, attachments; served through authenticated controller endpoints [V] | `TrackingPhotoController`, `DocumentController` |
 | Exports | `phpoffice/phpspreadsheet` (Excel), CSV, PDF (HTML render + headless Chrome path in `config/stockwise.php`) [V/I] | `composer.json`, `config/stockwise.php` |
 | Tests | PHPUnit 12 — 108 test files (`tests/Feature`, `tests/Unit`); run on SQLite in-memory (`phpunit.xml`) [V]. Tests were **not run** in this audit. | `tests/` |
-| Runtime (production) | `php artisan serve --port=8001` as a Windows service (NSSM) on server 192.168.2.41, running straight from `backend/` — PHP edits are live immediately [V README / project memory] | README |
+| Runtime (production) | `php artisan serve --port=8001` on the local PC 10.10.20.14 (started by `start-server.bat`), running straight from `backend/` — PHP edits are live immediately [V README / project memory] | README |
 
 ## 3. Frontend
 

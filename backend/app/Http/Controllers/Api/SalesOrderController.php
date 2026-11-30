@@ -1,0 +1,287 @@
+<?php
+
+namespace App\Http\Controllers\Api;
+
+use App\Http\Controllers\Controller;
+use App\Models\ItemAlias;
+use App\Models\SalesOrder;
+use App\Services\Mrp\MrpQty;
+use App\Services\SalesOrderService;
+use App\Services\WarehouseGate;
+use App\Support\LooseSearch;
+use App\Support\Prices;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\Rule;
+
+/** /api/sales-orders — see SalesOrderService. */
+class SalesOrderController extends Controller
+{
+    public function __construct(private readonly SalesOrderService $service)
+    {
+        abort_unless(SalesOrder::ready(), 503, 'Migrasi Sales Order belum dijalankan.');
+    }
+
+    public function index(Request $request): JsonResponse
+    {
+        $q = SalesOrder::query()->with('responsible:id,name')->withCount('lines');
+        $request->whenFilled('status', fn ($v) => $q->whereIn('status', array_filter(array_map(fn ($s) => strtoupper(trim($s)), explode(',', (string) $v)))));
+        $request->whenFilled('customer_id', fn ($v) => $q->where('customer_id', (int) $v));
+        $request->whenFilled('from', fn ($v) => $q->whereDate('order_date', '>=', $v));
+        $request->whenFilled('to', fn ($v) => $q->whereDate('order_date', '<=', $v));
+        foreach (LooseSearch::words($request->string('search')->value()) as $w) {
+            $q->where(fn ($x) => $x->where('number', 'like', "%{$w}%")->orWhere('customer_name', 'like', "%{$w}%")->orWhere('customer_po', 'like', "%{$w}%")->orWhere('notes', 'like', "%{$w}%")
+                ->orWhereHas('responsible', fn ($u) => $u->where('name', 'like', "%{$w}%"))
+                ->orWhereHas('lines', fn ($l) => $l->where(fn ($y) => $y->where('item_code', 'like', "%{$w}%")->orWhereLoose('description', $w)->orWhereIn('item_id', ItemAlias::itemIds($w)))));
+        }
+        $page = $q->orderByDesc('id')->paginate(min(max((int) $request->integer('per_page', 20), 1), 100));
+
+        return response()->json([
+            'data' => collect($page->items())->map(fn (SalesOrder $o) => $this->summary($o) + ['delivery' => in_array($o->status, ['CONFIRMED', 'DONE'], true) ? $this->service->delivery($o)['state'] : null]),
+            'meta' => ['page' => $page->currentPage(), 'per_page' => $page->perPage(), 'total' => $page->total(), 'last_page' => $page->lastPage()],
+        ]);
+    }
+
+    public function show(SalesOrder $order): JsonResponse
+    {
+        $o = $order->load('responsible:id,name', 'creator:id,name', 'customer');
+        // the warehouse sees what to ship, to whom and what was shipped: no prices, terms or notes about them
+        $money = Prices::sale(request()->user());
+        $delivery = $this->service->delivery($o);
+        $gate = app(WarehouseGate::class);
+        $requests = $gate->requests(SalesOrderService::OWNER, $o->id);
+        // the Delivery Orders made from those Item Requests
+        $dos = DB::table('item_request_fulfillments')->whereIn('item_request_id', array_column($requests, 'id'))->whereNotNull('no_npbg')->orderBy('id')->get(['no_npbg', 'status']);
+        $doIds = DB::table('npbg')->whereIn('no_npbg', $dos->pluck('no_npbg'))->groupBy('no_npbg')->selectRaw('no_npbg, MIN(id) id')->pluck('id', 'no_npbg');
+        $lines = $o->lines()->with('item:id,product_kind')->get();
+        // what the warehouse has of each item (free = on hand − reserved): a guide, the stock leaves only at the handover
+        $stock = DB::table('inventory')->whereIn('item_id', $lines->pluck('item_id')->filter())->groupBy('item_id')
+            ->selectRaw('item_id, SUM(actual_qty) - SUM(COALESCE(reserved_qty, 0)) free')->pluck('free', 'item_id');
+        $sq = SalesOrderService::fromQuotationsOnly() && $o->sales_quotation_id ? \App\Models\SalesQuotation::find($o->sales_quotation_id) : null;
+        $current = $sq && $o->quotation_version_id && (int) $o->quotation_version_id !== $sq->id ? \App\Models\SalesQuotation::find($o->quotation_version_id) : $sq;
+
+        return response()->json(['data' => $this->summary($o) + [
+            // the quotation it was made from (kept for ever) and the version in force; legacy = made by hand before quotations
+            'quotation' => $sq ? ['id' => $sq->id, 'label' => $sq->label(), 'current_id' => $current?->id, 'current_label' => $current?->label(),
+                'approved_at' => $sq->approved_at?->copy()->timezone(config('app.timezone'))->toIso8601String(), 'approved_by' => \App\Models\User::whereKey($sq->approved_by)->value('name'),
+                'latest_id' => app(\App\Services\SalesQuotationService::class)->latest($sq)->id] : null,
+            'legacy' => SalesOrderService::fromQuotationsOnly() && ! $o->sales_quotation_id,
+            'review_required' => (bool) $o->review_required, 'review_note' => $o->review_note,
+            'customer_id' => $o->customer_id, 'customer' => $o->customer?->only('id', 'name', 'code', 'address', 'phone', 'email', 'tax_no'),
+            'delivery_address' => $o->delivery_address, 'payment_terms' => $money ? $o->payment_terms : null, 'notes' => $o->notes,
+            'delivery_method' => SalesOrderService::deliveryMethodReady() ? $o->delivery_method : null, 'delivery_note' => SalesOrderService::deliveryMethodReady() ? $o->delivery_note : null,
+            'delivery_method_ready' => SalesOrderService::deliveryMethodReady(),
+            'ppn_rate' => $money ? (float) $o->ppn_rate : null, 'subtotal' => $money ? (float) $o->subtotal : null, 'ppn_amount' => $money ? (float) $o->ppn_amount : null,
+            'created_by_id' => $o->created_by, 'created_by_name' => $o->creator?->name, 'created_at' => $this->iso($o->created_at),
+            'close_reason' => $o->close_reason, 'cancel_reason' => $o->cancel_reason,
+            'approval' => SalesOrderService::approvalInfo($o, request()->user()),
+            'delivery' => $delivery['state'], 'can_request' => $o->status === 'CONFIRMED' && $delivery['open'] && ! $o->review_required,
+            'lines' => $lines->map(fn ($l) => [
+                'id' => $l->id, 'item_id' => $l->item_id, 'item_code' => $l->item_code, 'description' => $l->description, 'kind' => $l->non_stock ? 'TEXT' : ($l->item?->product_kind ?? 'BARANG'),
+                // typed freely, not matched to the master yet (by admin gudang, in the Item Request)
+                'free' => $l->item_id === null && ! $l->non_stock,
+                'non_stock' => (bool) $l->non_stock,
+                'available' => $l->item_id ? MrpQty::num($stock[(int) $l->item_id] ?? 0) : null,
+                'qty' => MrpQty::num($l->qty), 'unit' => $l->unit, 'base_qty' => MrpQty::num($l->base_qty), 'base_unit' => $l->base_unit,
+                'price' => $money ? (float) $l->price : null, 'discount_pct' => $money ? (float) $l->discount_pct : null, 'line_total' => $money ? (float) $l->line_total : null, 'note' => $l->note,
+                'requested' => MrpQty::num($delivery['requested'][(int) $l->item_id] ?? 0), 'issued' => MrpQty::num($delivery['issued'][(int) $l->item_id] ?? 0),
+            ]),
+            'requests' => $requests,
+            // its documents (the customer's PO, a quotation …): they may carry prices, so only for who sees them
+            'attachments' => $money ? $this->attachments($o) : [],
+            'attachments_ready' => self::filesReady(),
+            // what left the warehouse, and what the customer received
+            'shipments' => $this->service->shipments($o), 'can_deliver' => $o->status === 'CONFIRMED' && SalesOrderService::deliveredReady() && request()->user()->hasAnyPermission('so.process', 'item_request.handover'),
+            'delivery_orders' => $dos->map(fn ($d) => ['no' => $d->no_npbg, 'id' => (int) ($doIds[$d->no_npbg] ?? 0), 'status' => $d->status])->values(),
+            'activity' => DB::table('sales_order_events as e')->leftJoin('users as u', 'u.id', '=', 'e.user_id')->where('e.sales_order_id', $o->id)->orderByDesc('e.id')
+                ->get(['e.id', 'e.action', 'e.note', 'e.created_at', 'u.name as user_name'])->map(fn ($e) => ['id' => $e->id, 'action' => $e->action, 'note' => $money || $e->action !== 'UPDATED' ? $e->note : null, 'user_name' => $e->user_name, 'at' => $this->iso($e->created_at)]),
+        ]]);
+    }
+
+    public function store(Request $request): JsonResponse
+    {
+        // a Sales Order comes from a Sales Quotation approved by the Direktur and the customer's PO, never by hand
+        abort_if(SalesOrderService::fromQuotationsOnly(), 422, 'Sales Order dibuat dari Sales Quotation yang disetujui Direktur dan PO pelanggan yang sudah dicek. Buat quotation dulu.');
+
+        return $this->show($this->service->create($request->user(), $this->input($request)))->setStatusCode(201);
+    }
+
+    public function update(Request $request, SalesOrder $order): JsonResponse
+    {
+        return $this->show($this->service->update($order, $request->user(), $this->input($request)));
+    }
+
+    public function submit(Request $request, SalesOrder $order): JsonResponse
+    {
+        $data = $request->validate(['note' => ['nullable', 'string', 'max:500']]);
+
+        return $this->show($this->service->submit($order, $request->user(), $data['note'] ?? null));
+    }
+
+    public function decide(Request $request, SalesOrder $order): JsonResponse
+    {
+        $data = $request->validate(['action' => ['required', Rule::in(['APPROVE', 'RETURN'])], 'note' => ['nullable', 'string', 'max:500']]);
+
+        return $this->show($this->service->decide($order, $request->user(), $data['action'] === 'APPROVE', $data['note'] ?? null));
+    }
+
+    public function requestGoods(Request $request, SalesOrder $order): JsonResponse
+    {
+        $made = $this->service->requestGoods($order, $request->user());
+
+        return response()->json(['data' => ['id' => $made->id, 'number' => $made->number]], 201);
+    }
+
+    /** POST /sales-orders/{order}/shipments/{fulfillment}/delivered — the customer received it, with the proof. */
+    public function delivered(Request $request, SalesOrder $order, int $fulfillment): JsonResponse
+    {
+        $data = $request->validate([
+            'delivered_on' => ['required', 'date'],
+            'delivered_to' => ['required', 'string', 'max:150'],
+            'note' => ['nullable', 'string', 'max:255'],
+            'photo' => ['required', 'string', 'max:12000000'],
+        ], ['photo.required' => 'Unggah foto surat jalan yang sudah ditandatangani.', 'delivered_to.required' => 'Isi nama penerima.']);
+
+        return $this->show($this->service->received($order, $fulfillment, $request->user(), $data));
+    }
+
+    /** GET /sales-orders/{order}/shipments/{fulfillment}/photo — the proof of receipt. */
+    public function deliveredPhoto(SalesOrder $order, int $fulfillment): \Symfony\Component\HttpFoundation\StreamedResponse
+    {
+        abort_unless(in_array($fulfillment, array_column($this->service->shipments($order), 'id'), true), 404);
+        $p = \App\Models\TrackingPhoto::where(['entity' => \App\Services\ItemRequestFulfillmentService::PHOTO_ENTITY, 'entity_id' => $fulfillment, 'slot' => 'delivered'])->first();
+        abort_unless($p && \Illuminate\Support\Facades\Storage::disk('local')->exists($p->path), 404);
+
+        return \Illuminate\Support\Facades\Storage::disk('local')->response($p->path, null, ['Content-Type' => $p->mime ?? 'image/jpeg', 'Cache-Control' => 'private, max-age=3600']);
+    }
+
+    public function close(Request $request, SalesOrder $order): JsonResponse
+    {
+        $data = $request->validate(['reason' => ['nullable', 'string', 'max:255']]);
+
+        return $this->show($this->service->close($order, $request->user(), $data['reason'] ?? null));
+    }
+
+    public function cancel(Request $request, SalesOrder $order): JsonResponse
+    {
+        $data = $request->validate(['reason' => ['nullable', 'string', 'max:255']]);
+
+        return $this->show($this->service->cancel($order, $request->user(), $data['reason'] ?? null));
+    }
+
+    /** GET /sales-orders/items/{item}/units — the units an item can be sold in. */
+    private const FILE_MIMES = 'pdf,jpg,jpeg,png,webp,heic,doc,docx,xls,xlsx,csv,txt';
+
+    private static function filesReady(): bool
+    {
+        return \App\Support\SchemaCache::hasTable('sales_order_attachments');
+    }
+
+    private function attachments(SalesOrder $o): array
+    {
+        if (! self::filesReady()) {
+            return [];
+        }
+
+        return DB::table('sales_order_attachments as a')->leftJoin('users as u', 'u.id', '=', 'a.uploaded_by')->where('a.sales_order_id', $o->id)->orderBy('a.id')
+            ->get(['a.id', 'a.original_name', 'a.mime', 'a.size', 'a.created_at', 'u.name as by'])
+            ->map(fn ($a) => ['id' => $a->id, 'name' => $a->original_name, 'mime' => $a->mime, 'size' => (int) $a->size, 'by' => $a->by, 'at' => $this->iso($a->created_at)])->all();
+    }
+
+    /** POST /sales-orders/{order}/attachments (files[]) — documents of the order, until it is closed or cancelled */
+    public function addAttachments(Request $request, SalesOrder $order): JsonResponse
+    {
+        abort_unless(self::filesReady(), 409, 'Migrasi dokumen Sales Order belum dijalankan.');
+        abort_unless(Prices::sale($request->user()), 403, 'Dokumen Sales Order hanya untuk yang boleh melihat harga.');
+        abort_if(in_array($order->status, ['DONE', 'CANCELLED'], true), 422, 'Sales Order ini sudah ditutup.');
+        $request->validate(['files' => ['required', 'array', 'min:1', 'max:10'], 'files.*' => ['file', 'max:10240', 'mimes:'.self::FILE_MIMES]],
+            ['files.*.max' => 'Ukuran tiap dokumen maksimal 10 MB.', 'files.*.mimes' => 'Dokumen harus PDF, gambar, Word, Excel, CSV, atau TXT.']);
+        abort_if(DB::table('sales_order_attachments')->where('sales_order_id', $order->id)->count() + count($request->file('files')) > 30, 422, 'Paling banyak 30 dokumen per Sales Order.');
+        DB::transaction(function () use ($request, $order) {
+            foreach ($request->file('files') as $file) {
+                $path = $file->store("sales-orders/{$order->id}", 'local');
+                DB::table('sales_order_attachments')->insert(['sales_order_id' => $order->id, 'path' => $path, 'original_name' => mb_substr($file->getClientOriginalName(), 0, 255),
+                    'mime' => $file->getClientMimeType(), 'size' => $file->getSize(), 'uploaded_by' => $request->user()->id, 'created_at' => now(), 'updated_at' => now()]);
+            }
+            DB::table('sales_order_events')->insert(['sales_order_id' => $order->id, 'action' => 'FILES_ADDED', 'user_id' => $request->user()->id,
+                'note' => collect($request->file('files'))->map(fn ($f) => $f->getClientOriginalName())->implode(', '), 'created_at' => now()]);
+        });
+
+        return $this->show($order->refresh());
+    }
+
+    /** GET /sales-orders/{order}/attachments/{id} — the file, for who sees the order's prices */
+    public function attachment(Request $request, SalesOrder $order, int $attachment): \Symfony\Component\HttpFoundation\StreamedResponse
+    {
+        abort_unless(Prices::sale($request->user()), 403);
+        $a = self::filesReady() ? DB::table('sales_order_attachments')->where(['id' => $attachment, 'sales_order_id' => $order->id])->first() : null;
+        abort_unless($a && \Illuminate\Support\Facades\Storage::disk('local')->exists($a->path), 404);
+
+        return \Illuminate\Support\Facades\Storage::disk('local')->response($a->path, $a->original_name, [
+            'Content-Type' => 'application/octet-stream', 'X-Content-Type-Options' => 'nosniff', 'Cache-Control' => 'private, no-store',
+        ], 'attachment');
+    }
+
+    public function deleteAttachment(Request $request, SalesOrder $order, int $attachment): JsonResponse
+    {
+        abort_unless(Prices::sale($request->user()), 403);
+        abort_if(in_array($order->status, ['DONE', 'CANCELLED'], true), 422, 'Sales Order ini sudah ditutup.');
+        $a = self::filesReady() ? DB::table('sales_order_attachments')->where(['id' => $attachment, 'sales_order_id' => $order->id])->first() : null;
+        abort_unless($a, 404);
+        DB::transaction(function () use ($a, $order, $request) {
+            DB::table('sales_order_attachments')->where('id', $a->id)->delete();
+            DB::table('sales_order_events')->insert(['sales_order_id' => $order->id, 'action' => 'FILE_REMOVED', 'user_id' => $request->user()->id, 'note' => $a->original_name, 'created_at' => now()]);
+        });
+        \Illuminate\Support\Facades\Storage::disk('local')->delete($a->path);
+
+        return $this->show($order->refresh());
+    }
+
+    public function units(\App\Models\Item $item, \App\Services\UomConverter $uom): JsonResponse
+    {
+        return response()->json(['data' => $uom->orderUnits($item)]);
+    }
+
+    private function input(Request $request): array
+    {
+        return $request->validate([
+            'customer_id' => ['required', 'integer'],
+            'customer_po' => ['nullable', 'string', 'max:60'],
+            'order_date' => ['required', 'date'],
+            'delivery_date' => ['nullable', 'date'],
+            'delivery_address' => ['nullable', 'string', 'max:255'],
+            // how the goods reach the customer: always asked (the warehouse goes by it at the handover)
+            'delivery_method' => [SalesOrderService::deliveryMethodReady() ? 'required' : 'nullable', Rule::in(array_keys(SalesOrderService::DELIVERY_METHODS))],
+            'delivery_note' => ['nullable', 'string', 'max:150'],
+            'payment_terms' => ['nullable', 'string', 'max:100'],
+            'ppn_rate' => ['nullable', 'numeric'],
+            'notes' => ['nullable', 'string', 'max:2000'],
+            'lines' => ['required', 'array', 'min:1', 'max:200'],
+            // empty = typed freely, matched by admin gudang later
+            'lines.*.item_id' => ['nullable', 'integer'],
+            'lines.*.description' => ['nullable', 'string', 'max:400'],
+            'lines.*.qty' => ['required'],
+            'lines.*.unit' => ['nullable', 'string', 'max:20'],
+            'lines.*.price' => ['nullable'],
+            'lines.*.discount_pct' => ['nullable'],
+            'lines.*.note' => ['nullable', 'string', 'max:255'],
+        ], ['customer_id.required' => 'Pilih pelanggan.', 'lines.required' => 'Tambahkan minimal satu barang.']);
+    }
+
+    private function summary(SalesOrder $o): array
+    {
+        return [
+            'id' => $o->id, 'number' => $o->number, 'status' => $o->status, 'customer_name' => $o->customer_name, 'customer_po' => $o->customer_po,
+            'order_date' => $o->order_date?->toDateString(), 'delivery_date' => $o->delivery_date?->toDateString(), 'total' => Prices::sale(request()->user()) ? (float) $o->total : null,
+            'from_quotation' => (bool) $o->sales_quotation_id, 'review_required' => (bool) $o->review_required,
+            'responsible_id' => $o->responsible_id, 'responsible_name' => $o->responsible?->name, 'lines_count' => $o->lines_count ?? null,
+        ];
+    }
+
+    private function iso(mixed $t): ?string
+    {
+        return $t ? Carbon::parse($t)->timezone(config('app.timezone'))->toIso8601String() : null;
+    }
+}

@@ -1,3 +1,4 @@
+import { matchesWords } from '@/lib/search'
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { Save, Search, Send, X } from 'lucide-react'
@@ -66,8 +67,7 @@ export function IrFormPage() {
 
   const locked = new Set(sent ? r!.assignees.map((a) => a.user_id) : [])
   const people = useMemo(() => {
-    const q = who.trim().toLowerCase()
-    return (recipients.data ?? []).filter((p) => !q || `${p.name} ${p.username} ${p.division ?? ''} ${p.position ?? ''}`.toLowerCase().includes(q))
+    return (recipients.data ?? []).filter((p) => matchesWords(`${p.name} ${p.username} ${p.division ?? ''} ${p.position ?? ''}`, who))
   }, [recipients.data, who])
   const toggle = (uid: number) => !locked.has(uid) && setPicked((p) => (p.includes(uid) ? p.filter((x) => x !== uid) : [...p, uid]))
 

@@ -70,7 +70,7 @@ class DocumentController extends Controller
         $tracking = DocAuditLog::where(['res_type' => $doc->type, 'res_key' => $doc->key])->orderByDesc('id')->limit(300)->get()
             ->map(fn (DocAuditLog $l) => [
                 'id' => "a{$l->id}", 'kind' => 'TRACKING', 'at' => $this->iso($l->created_at), 'user_name' => $l->user_name,
-                'event' => $l->event, 'model' => $l->model, 'changes' => $l->changes ?? [], 'reason' => $l->reason,
+                'event' => $l->event, 'model' => $l->model, 'changes' => \App\Support\Prices::changes(request()->user(), $l->changes ?? []), 'reason' => $l->reason,
             ]);
 
         return response()->json(['data' => $messages->concat($tracking)->sortByDesc('at')->values(), 'meta' => ['staff' => $staff, 'document' => $doc->toArray()]]);
@@ -221,7 +221,7 @@ class DocumentController extends Controller
 
         return response()->json([
             'data' => collect($rows->items())->map(fn (DocAuditLog $l) => ['id' => $l->id, 'at' => $this->iso($l->created_at), 'user_name' => $l->user_name, 'event' => $l->event,
-                'model' => $l->model, 'model_id' => $l->model_id, 'changes' => $l->changes ?? [], 'reason' => $l->reason, 'ip' => $l->ip]),
+                'model' => $l->model, 'model_id' => $l->model_id, 'changes' => \App\Support\Prices::changes(request()->user(), $l->changes ?? []), 'reason' => $l->reason, 'ip' => $l->ip]),
             'meta' => ['page' => $rows->currentPage(), 'per_page' => $rows->perPage(), 'total' => $rows->total(), 'last_page' => $rows->lastPage()],
         ]);
     }

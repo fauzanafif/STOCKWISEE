@@ -36,7 +36,6 @@ class LegacyExportTest extends TestCase
     {
         return [
             ['data', 'admin_gudang'],
-            ['ppb-ri', 'purchasing'],
             ['npbg', 'admin_gudang'],
             ['borrow-lend', 'admin_gudang'],
             ['stpp', 'admin_gudang'],
@@ -69,10 +68,10 @@ class LegacyExportTest extends TestCase
         $this->getJson('/api/legacy-export/npbg')->assertForbidden();
     }
 
-    public function test_index_lists_all_nine_workbooks(): void
+    public function test_index_lists_all_eight_workbooks(): void
     {
         $this->actingAsRole('admin_gudang', ['site_id' => $this->site->id]);
-        $this->getJson('/api/legacy-export')->assertOk()->assertJsonCount(9, 'data');
+        $this->getJson('/api/legacy-export')->assertOk()->assertJsonCount(8, 'data'); // the PPB-RI workbook was retired
     }
 
     /** DATA.xlsx — sheet, header, dan formula SS/MIN PR harus identik dengan file asli. */

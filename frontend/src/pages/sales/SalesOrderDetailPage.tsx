@@ -1,0 +1,217 @@
+import { useState } from 'react'
+import { Link, useNavigate, useParams } from 'react-router-dom'
+import { Ban, CheckCircle2, Loader2, PackageCheck, PackagePlus, Pencil, Send } from 'lucide-react'
+import { useAuth } from '@/auth/AuthContext'
+import { apiErrorMessage } from '@/lib/api'
+import { toast } from '@/lib/notify'
+import { cn } from '@/lib/utils'
+import { DELIVERY, SO_ACTIVITY, SO_STATUS, deleteSoFile, downloadSoFile, shipmentProof, uploadSoFiles, useSo, useSoStep, type SoDetail, type SoShipment } from '@/features/salesOrders/api'
+import { SoFiles } from '@/components/sales/SoFiles'
+import { deliveryText } from '@/components/sales/DeliveryMethod'
+import { useQueryClient } from '@tanstack/react-query'
+import { fmtDate, fmtDateTime, fmtQty } from '@/features/mrp/api'
+import { ApprovalPanel, NoteModal } from '@/components/mrp/OrderParts'
+import { BackLink } from '@/components/BackLink'
+import { DetailFallback } from '@/components/DetailFallback'
+import { Activity, DocPage, DocSection, FieldGrid, MetaList } from '@/components/doc/DocLayout'
+import { Chatter } from '@/components/documents/Chatter'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Modal } from '@/components/ui/modal'
+import { showBlob } from '@/components/ui/lightbox'
+import { photoToDataUrl } from '@/components/tracking/EvidencePhoto'
+import { confirmDialog } from '@/components/ui/confirm'
+import { usePrices } from '@/auth/prices'
+
+export const rupiah = (n: number | null) => (n == null ? '' : 'Rp ' + n.toLocaleString('id-ID'))
+
+/** The items, their prices and the totals (the document and its approval). */
+export function SoLines({ so, delivery = true }: { so: SoDetail; delivery?: boolean }) {
+  // the warehouse sees what is asked and shipped, not what it costs; no price is typed on a new order: the columns only when there is one
+  const { sale: canSee } = usePrices()
+  const sale = canSee && so.lines.some((l) => (l.price ?? 0) > 0)
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full text-[13px]">
+        <thead className="bg-slate-100 text-left text-xs text-slate-600 dark:bg-muted dark:text-muted-foreground"><tr>
+          <th className="px-3 py-2">Item</th><th className="px-3 py-2 text-right">Qty</th>{sale && <><th className="px-3 py-2 text-right">Price</th><th className="px-3 py-2 text-right">Disc.</th><th className="px-3 py-2 text-right">Subtotal</th></>}
+          {delivery && <><th className="px-3 py-2 text-right">Available</th><th className="px-3 py-2 text-right">Asked</th><th className="px-3 py-2 text-right">Shipped</th><th className="px-3 py-2 text-right">Remaining</th></>}
+        </tr></thead>
+        <tbody>
+          {so.lines.map((l) => (
+            <tr key={l.id} className="border-t">
+              <td className="px-3 py-2"><div className="font-medium">{l.description}</div><div className="text-xs text-muted-foreground">{l.free ? <span className="text-amber-700">to be matched by the warehouse</span> : l.item_code}{l.note ? ` · ${l.note}` : ''}</div></td>
+              <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums">{fmtQty(l.qty)} {l.unit}{l.unit !== l.base_unit && !l.free && <div className="text-[11px] text-muted-foreground">= {fmtQty(l.base_qty)} {l.base_unit}</div>}</td>
+              {sale && <>
+                <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums">{rupiah(l.price)}</td>
+                <td className="px-3 py-2 text-right tabular-nums">{l.discount_pct ? `${fmtQty(l.discount_pct)}%` : ''}</td>
+                <td className="whitespace-nowrap px-3 py-2 text-right font-medium tabular-nums">{rupiah(l.line_total)}</td>
+              </>}
+              {delivery && (l.free ? <td colSpan={4} className="px-3 py-2 text-right text-xs text-muted-foreground">—</td> : l.non_stock ? <td colSpan={4} className="px-3 py-2 text-right text-xs text-muted-foreground">Text line · no stock</td> : l.kind === 'JASA' ? <td colSpan={4} className="px-3 py-2 text-right text-xs text-muted-foreground">Service</td> : <>
+                <td className={cn('whitespace-nowrap px-3 py-2 text-right tabular-nums text-muted-foreground', l.available != null && l.available < l.base_qty - l.issued && 'text-red-700')}>{l.available == null ? '' : `${fmtQty(l.available)} ${l.base_unit}`}</td>
+                <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums text-muted-foreground">{fmtQty(l.requested)} {l.base_unit}</td>
+                <td className={cn('whitespace-nowrap px-3 py-2 text-right tabular-nums', l.issued >= l.base_qty ? 'text-emerald-700' : l.issued > 0 && 'text-amber-700')}>{fmtQty(l.issued)} {l.base_unit}</td>
+                <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums">{fmtQty(Math.max(l.base_qty - l.issued, 0))} {l.base_unit}</td></>)}
+            </tr>
+          ))}
+        </tbody>
+        {sale && <tfoot className="border-t text-right">
+          <tr><td colSpan={4} className="px-3 pt-2 text-muted-foreground">Subtotal</td><td className="whitespace-nowrap px-3 pt-2 tabular-nums">{rupiah(so.subtotal)}</td></tr>
+          <tr><td colSpan={4} className="px-3 text-muted-foreground">{so.ppn_rate ? `PPN ${fmtQty(so.ppn_rate)}%` : 'No PPN'}</td><td className="whitespace-nowrap px-3 tabular-nums">{rupiah(so.ppn_amount)}</td></tr>
+          <tr className="font-semibold"><td colSpan={4} className="px-3 pb-2">Total</td><td className="whitespace-nowrap px-3 pb-2 tabular-nums">{rupiah(so.total)}</td></tr>
+        </tfoot>}
+      </table>
+    </div>
+  )
+}
+
+/** The customer received a shipment: who, when, and the photo of the signed delivery note. */
+function DeliveredModal({ so, shipment, onClose }: { so: SoDetail; shipment: SoShipment; onClose: () => void }) {
+  const step = useSoStep(so.id)
+  const today = new Date().toLocaleDateString('en-CA')
+  const [on, setOn] = useState(today)
+  const [to, setTo] = useState('')
+  const [note, setNote] = useState('')
+  const [photo, setPhoto] = useState<string | null>(null)
+  const [err, setErr] = useState<string | null>(null)
+  const submit = () => {
+    setErr(null)
+    if (!to.trim()) return setErr('Fill in who received the goods.')
+    if (!photo) return setErr('Add the photo of the signed delivery note.')
+    step.delivered.mutate({ shipment: shipment.id, delivered_on: on, delivered_to: to.trim(), note: note.trim() || null, photo },
+      { onSuccess: () => { toast.success(`${shipment.no} delivered.`); onClose() }, onError: (e) => setErr(apiErrorMessage(e)) })
+  }
+  return (
+    <Modal open onClose={onClose} form title={`Delivered · ${shipment.no ?? ''}`} description={`Received by ${so.customer_name}`}
+      footer={<><Button variant="outline" size="sm" onClick={onClose}>Cancel</Button><Button size="sm" disabled={step.delivered.isPending} onClick={submit}>{step.delivered.isPending && <Loader2 className="size-4 animate-spin" />} Save</Button></>}>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <label className="space-y-1"><span className="text-xs text-muted-foreground">Received by *</span><Input value={to} maxLength={150} onChange={(e) => setTo(e.target.value)} placeholder="Name at the customer" /></label>
+        <label className="space-y-1"><span className="text-xs text-muted-foreground">Date received *</span><Input type="date" max={today} value={on} onChange={(e) => setOn(e.target.value)} /></label>
+        <label className="space-y-1 sm:col-span-2"><span className="text-xs text-muted-foreground">Photo of the signed delivery note *</span>
+          <Input type="file" accept="image/*" aria-label="Proof photo" onChange={(e) => { const f = e.target.files?.[0]; if (f) photoToDataUrl(f, 1600).then(setPhoto).catch((x: Error) => setErr(x.message)) }} /></label>
+        {photo && <img src={photo} alt="Proof" className="max-h-48 rounded-md border object-contain sm:col-span-2" />}
+        <label className="space-y-1 sm:col-span-2"><span className="text-xs text-muted-foreground">Note</span><Input value={note} maxLength={255} onChange={(e) => setNote(e.target.value)} placeholder="Optional" /></label>
+      </div>
+      {err && <p className="mt-3 text-sm text-destructive">{err}</p>}
+    </Modal>
+  )
+}
+
+export function SalesOrderDetailPage() {
+  const id = Number(useParams().id)
+  const navigate = useNavigate()
+  const { hasPermission: can } = useAuth()
+  const { sale } = usePrices()
+  const { data: so, isLoading } = useSo(id)
+  const step = useSoStep(id)
+  const [receiving, setReceiving] = useState<SoShipment | null>(null)
+  const [ask, setAsk] = useState<'submit' | 'close' | 'cancel' | null>(null)
+  const onError = (e: unknown) => toast.fromError(e, apiErrorMessage(e))
+  if (isLoading || !so) return <div className="space-y-4"><BackLink to="/sales-orders" label="Sales Orders" /><DetailFallback loading={isLoading} /></div>
+  const backorder = so.lines.some((l) => l.issued > 0)
+  const done = (msg: string) => ({ onSuccess: () => { toast.success(msg); setAsk(null) }, onError })
+
+  // everything shipped, and what was shipped was received
+  const finished = so.delivery === 'DELIVERED' || (so.delivery === 'FULL' && so.shipments.every((s) => s.delivered))
+  const actions = <>
+    {so.status === 'DRAFT' && can('so.create') && <Button size="sm" variant="outline" onClick={() => navigate(`/sales-orders/${so.id}/edit`)}><Pencil className="size-4" /> Edit</Button>}
+    {so.status === 'DRAFT' && can('so.create') && <Button size="sm" onClick={() => setAsk('submit')}><Send className="size-4" /> Send to approval</Button>}
+    {so.can_request && can('so.process') && <Button size="sm" disabled={step.requestGoods.isPending} onClick={async () => {
+      if (await confirmDialog({ message: `Ask the warehouse for the goods of ${so.number}? An Item Request is made; after its verification (no second approval) the warehouse ships them to ${so.customer_name} with a Delivery Order (Penjualan).`, confirmLabel: 'Create Item Request' }))
+        step.requestGoods.mutate(undefined, { onSuccess: (r) => toast.success(`Item Request ${r.number} created.`), onError })
+    }}>{step.requestGoods.isPending ? <Loader2 className="size-4 animate-spin" /> : <PackagePlus className="size-4" />} {backorder ? 'Create backorder' : 'Request from warehouse'}</Button>}
+    {so.status === 'CONFIRMED' && can('so.process') && <Button size="sm" variant={finished ? 'default' : 'outline'} onClick={() => (finished ? step.close.mutate(null, done('Sales Order done.')) : setAsk('close'))}><CheckCircle2 className="size-4" /> {finished ? 'Done' : 'Close'}</Button>}
+    {['DRAFT', 'WAITING', 'CONFIRMED'].includes(so.status) && can('so.cancel') && <Button size="sm" variant="outline" className="text-destructive hover:text-destructive" onClick={() => setAsk('cancel')}><Ban className="size-4" /> Cancel</Button>}
+  </>
+
+  return (
+    <DocPage back={{ to: '/sales-orders', label: 'Sales Orders' }} kind="Sales Order" number={so.number} subtitle={so.customer_name} actions={actions}
+      chatter={<Chatter type="sales_order" id={so.id} />}
+      status={<><Badge variant={SO_STATUS[so.status].variant}>{SO_STATUS[so.status].label}</Badge>{['CONFIRMED', 'DONE'].includes(so.status) && so.delivery && <Badge variant={DELIVERY[so.delivery].variant}>{DELIVERY[so.delivery].label}</Badge>}</>}
+      aside={<>
+        <DocSection title="Information">
+          <MetaList items={[
+            { label: 'Sales', value: so.responsible_name },
+            { label: 'Created', value: `${so.created_by_name ?? '-'} · ${fmtDateTime(so.created_at)}` },
+            { label: 'Closed because', value: so.close_reason, hidden: !so.close_reason },
+            { label: 'Cancel reason', value: so.cancel_reason, hidden: !so.cancel_reason },
+          ]} />
+        </DocSection>
+        <DocSection title="Activity"><Activity items={so.activity.map((a) => ({ id: a.id, label: SO_ACTIVITY[a.action] ?? a.action, who: a.user_name, at: a.at, note: a.note, tone: a.action === 'CANCELLED' ? 'bad' : a.action === 'RETURNED' ? 'warn' : a.action.startsWith('APPROVED') ? 'ok' : 'info' }))} /></DocSection>
+      </>}>
+      {so.review_required && <div className="rounded-md border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-900 dark:bg-red-950/40 dark:text-red-200">On hold for review: {so.review_note ?? 'its quotation is being revised'}. The warehouse waits.{so.quotation && <> <Link className="underline" to={`/sales-quotations/${so.quotation.latest_id}`}>Open the quotation</Link></>}</div>}
+      {so.quotation && <div className="rounded-md border px-3 py-2 text-sm">From quotation <Link className="font-medium text-primary hover:underline" to={`/sales-quotations/${so.quotation.id}`}>{so.quotation.label}</Link>
+        {so.quotation.current_id !== so.quotation.id && so.quotation.current_label && <> · now on <Link className="text-primary hover:underline" to={`/sales-quotations/${so.quotation.current_id}`}>{so.quotation.current_label}</Link></>}
+        {so.quotation.approved_by && <span className="text-muted-foreground"> · prices approved by {so.quotation.approved_by} {fmtDate(so.quotation.approved_at)}</span>}</div>}
+      {so.legacy && <div className="rounded-md border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-muted-foreground dark:bg-muted">Legacy Sales Order: made by hand before quotations, without a quotation reference.</div>}
+      <ApprovalPanel approval={so.approval} pending={step.decide.isPending}
+        onDecide={(action, note, close) => step.decide.mutate({ action, note }, { onSuccess: () => { toast.success(action === 'APPROVE' ? 'Approved.' : 'Returned to draft.'); close() }, onError })} />
+      <DocSection title="Order">
+        <FieldGrid items={[
+          { label: 'Customer', value: so.customer_name }, { label: 'Customer PO no.', value: so.customer_po }, { label: 'Order date', value: fmtDate(so.order_date) }, { label: 'Delivery date', value: fmtDate(so.delivery_date) },
+          ...(sale ? [{ label: 'Payment terms', value: so.payment_terms }] : []), { label: 'Delivery', value: deliveryText(so.delivery_method, so.delivery_note) ?? '-' }, { label: 'Delivery address', value: so.delivery_address }, { label: 'Notes', value: so.notes, wide: true },
+        ]} />
+      </DocSection>
+      {sale && so.attachments_ready && <SoDocuments so={so} canEdit={can('so.create') && !['DONE', 'CANCELLED'].includes(so.status)} />}
+      <DocSection title="Items" count={so.lines.length} flush><SoLines so={so} /></DocSection>
+      <DocSection title="Warehouse documents">
+        {so.requests.length === 0 ? <p className="text-sm text-muted-foreground">No Item Request yet.{so.can_request ? ' Use Request from warehouse.' : ''}</p> : (
+          <div className="grid gap-4 text-sm sm:grid-cols-2">
+            <div className="space-y-1"><div className="font-medium">Item Request</div>{so.requests.map((r) => <div key={r.id} className="flex justify-between gap-2"><Link className="text-primary hover:underline" to={`/item-requests/${r.id}`}>{r.number}</Link><span className="text-xs text-muted-foreground">{r.status.replaceAll('_', ' ').toLowerCase()}</span></div>)}</div>
+            <div className="space-y-1"><div className="font-medium">Delivery Order (Penjualan)</div>{so.delivery_orders.length === 0 ? <p className="text-muted-foreground">Not yet.</p> : so.delivery_orders.map((d) => <div key={d.no} className="flex justify-between gap-2">{d.id && can('npbg.view') ? <Link className="text-primary hover:underline" to={`/npbg/${d.id}`}>{d.no}</Link> : <span>{d.no}</span>}<span className="text-xs text-muted-foreground">{d.status === 'DISERAHKAN' ? 'shipped' : 'prepared'}</span></div>)}</div>
+          </div>
+        )}
+      </DocSection>
+      {so.shipments.length > 0 && (
+        <DocSection title="Shipments" count={so.shipments.length} flush>
+          <ul className="divide-y">
+            {so.shipments.map((s) => (
+              <li key={s.id} className="flex flex-wrap items-start justify-between gap-3 px-4 py-3 text-sm">
+                <div className="min-w-0">
+                  <div className="font-medium">{s.no}</div>
+                  <div className="text-xs text-muted-foreground">Shipped {fmtDateTime(s.shipped_at)} · taken by {s.taken_by ?? '-'}{s.note ? ` · ${s.note}` : ''}</div>
+                  {s.delivered && <div className="text-xs text-emerald-700 dark:text-emerald-300">Received by {s.delivered.to} on {fmtDate(s.delivered.on)}{s.delivered.note ? ` · ${s.delivered.note}` : ''} <span className="text-muted-foreground">(recorded by {s.delivered.by ?? '-'})</span></div>}
+                </div>
+                {s.delivered
+                  ? <div className="flex items-center gap-2"><Badge variant="success">Delivered</Badge><Button size="sm" variant="outline" className="h-8" onClick={() => void shipmentProof(so.id, s.id).then((b) => showBlob(b, { alt: `Proof ${s.no ?? ''}` })).catch(onError)}>Proof</Button></div>
+                  : <div className="flex items-center gap-2"><Badge variant="warning">On the way</Badge>{so.can_deliver && <Button size="sm" className="h-8" onClick={() => setReceiving(s)}><PackageCheck className="size-4" /> Delivered</Button>}</div>}
+              </li>
+            ))}
+          </ul>
+        </DocSection>
+      )}
+      {receiving && <DeliveredModal so={so} shipment={receiving} onClose={() => setReceiving(null)} />}
+      {ask === 'submit' && <NoteModal title={`Send ${so.number} to approval?`} description="The Manager, then the Direktur approve it. The order is locked meanwhile." label="Note (optional)" confirmLabel="Send" pending={step.submit.isPending} onClose={() => setAsk(null)} onSubmit={(n) => step.submit.mutate(n, done('Sent to approval.'))} />}
+      {ask === 'close' && <NoteModal title={`Close ${so.number}?`} description="Not everything was shipped and received by the customer: write why it is closed." label="Reason" required confirmLabel="Close" pending={step.close.isPending} onClose={() => setAsk(null)} onSubmit={(n) => step.close.mutate(n, done('Sales Order closed.'))} />}
+      {ask === 'cancel' && <NoteModal title={`Cancel ${so.number}?`} label={so.status === 'DRAFT' ? 'Reason (optional)' : 'Reason'} required={so.status !== 'DRAFT'} confirmLabel="Cancel Sales Order" pending={step.cancel.isPending} onClose={() => setAsk(null)} onSubmit={(n) => step.cancel.mutate(n, done('Sales Order cancelled.'))} />}
+    </DocPage>
+  )
+}
+
+/** The order's documents as icons: open one, add more, remove one (until it is done or cancelled). */
+function SoDocuments({ so, canEdit }: { so: SoDetail; canEdit: boolean }) {
+  const qc = useQueryClient()
+  const [busy, setBusy] = useState(false)
+  const files = so.attachments ?? []
+  const put = (d: SoDetail) => qc.setQueryData(['sales-orders', so.id], d)
+  return (
+    <DocSection title="Documents" count={files.length}>
+      {files.length === 0 && !canEdit ? <p className="text-sm text-muted-foreground">No documents.</p> : (
+        <SoFiles saved={files} readOnly={!canEdit} busy={busy}
+          onOpen={(id) => { const f = files.find((x) => x.id === id); if (f) void downloadSoFile(so.id, f) }}
+          onPick={async (picked, tooBig) => {
+            if (tooBig) toast.error(tooBig)
+            if (!picked.length) return
+            setBusy(true)
+            try { put(await uploadSoFiles(so.id, picked)); toast.success('Documents uploaded.') } catch (e) { toast.error(apiErrorMessage(e)) } finally { setBusy(false) }
+          }}
+          onRemoveSaved={async (id) => {
+            const f = files.find((x) => x.id === id)
+            if (!(await confirmDialog({ message: `Remove ${f?.name ?? 'this document'}?`, danger: true }))) return
+            try { put(await deleteSoFile(so.id, id)) } catch (e) { toast.error(apiErrorMessage(e)) }
+          }} />
+      )}
+    </DocSection>
+  )
+}

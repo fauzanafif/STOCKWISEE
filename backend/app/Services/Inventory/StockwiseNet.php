@@ -19,7 +19,7 @@ class StockwiseNet
         $net = [];
         $in = DB::table('ri')->join('items', 'items.code', '=', 'ri.kode_barang')
             ->whereNull('ri.accurate_apinvoice_id')->whereNotNull('ri.created_by')->where('ri.created_at', '>=', $since)
-            ->groupBy('items.id')->selectRaw('items.id, SUM(ri.kuantitas * COALESCE(ri.unit_ratio, 1)) q')->pluck('q', 'id');
+            ->groupBy('items.id')->selectRaw('items.id, SUM('.\App\Models\Ri::stockSql().') q')->pluck('q', 'id');
         foreach ($in as $id => $q) {
             $net[(int) $id] = (float) $q;
         }
@@ -43,6 +43,9 @@ class StockwiseNet
         foreach (self::disassembly() as $id => $q) {
             $net[(int) $id] = round(($net[(int) $id] ?? 0.0) + (float) $q, 2);
         }
+        foreach (self::adjustments() as $id => $q) {
+            $net[(int) $id] = round(($net[(int) $id] ?? 0.0) + (float) $q, 2);
+        }
 
         return $net;
     }
@@ -64,6 +67,24 @@ class StockwiseNet
             ->join('mrp_productions as p', fn ($j) => $j->on('p.id', '=', 'm.reference_id')->where('m.reference_type', (new \App\Models\MrpProduction)->getMorphClass()))
             ->whereIn('m.movement_type', StockLedgerService::MRP_TYPES)->whereNull('p.accurate_recorded_at')
             ->groupBy('m.item_id')->selectRaw('m.item_id, SUM(m.direction * m.qty) q')->pluck('q', 'item_id')
+            ->map(fn ($q) => (float) $q)->all();
+    }
+
+    /**
+     * Stock Adjustments posted in STOCKWISE until they are marked as entered in Accurate: from then on Accurate's qty
+     * carries them. Without this the next sync would undo an approved, posted adjustment.
+     *
+     * @return array<int, float> item id => net qty
+     */
+    public static function adjustments(): array
+    {
+        if (! \App\Models\StockAdjustmentDoc::ready()) {
+            return [];
+        }
+
+        return DB::table('stock_adjustment_lines as l')->join('stock_adjustment_docs as d', 'd.id', '=', 'l.stock_adjustment_doc_id')
+            ->where('d.status', \App\Models\StockAdjustmentDoc::POSTED)->whereNull('d.accurate_recorded_at')->whereNotNull('l.stock_movement_id')
+            ->groupBy('l.item_id')->selectRaw('l.item_id, SUM(l.stock_after - l.stock_before) q')->pluck('q', 'item_id')
             ->map(fn ($q) => (float) $q)->all();
     }
 

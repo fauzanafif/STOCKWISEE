@@ -7,19 +7,19 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 
 /**
- * Disassembly Order (unbuild): DRAFT → CONFIRMED → IN_PROGRESS → TO_CLOSE → DONE, or CANCELLED.
- * The BoM is copied into its components when it is created, so a later BoM change never alters it.
+ * Disassembly Order (unbuild): DRAFT → WAITING (approval) → CONFIRMED → IN_PROGRESS → TO_CLOSE → DONE, or CANCELLED.
+ * The BoM (if it has one) is copied into its components when it is created, so a later BoM change never alters it.
  */
 class DisassemblyOrder extends Model
 {
-    public const STATUSES = ['DRAFT', 'CONFIRMED', 'IN_PROGRESS', 'TO_CLOSE', 'DONE', 'CANCELLED'];
+    public const STATUSES = ['DRAFT', 'WAITING', 'CONFIRMED', 'IN_PROGRESS', 'TO_CLOSE', 'DONE', 'CANCELLED'];
 
     protected $guarded = ['id'];
 
     protected function casts(): array
     {
         $casts = ['accurate_refs' => 'array'];
-        foreach (['confirmed', 'started', 'finished', 'done', 'cancelled', 'reversed', 'accurate_recorded'] as $step) {
+        foreach (['confirmed', 'started', 'finished', 'done', 'cancelled', 'reversed', 'accurate_recorded', 'submitted', 'approved_manager', 'approved_director'] as $step) {
             $casts["{$step}_at"] = 'datetime';
         }
 

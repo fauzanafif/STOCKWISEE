@@ -103,7 +103,9 @@ class ItemResource extends JsonResource
             'blueprint_3d_ref' => $this->blueprint_3d_ref,
             // Excel lama: kolom "Nama Alias" bukan alias sungguhan (selalu "Tidak" — lihat
             // docs/excel-data-mapping.md §DATA.xlsx col 8). Alias asli ada di item_aliases.
-            'alias_name' => 'Tidak',
+            'alias_name' => $this->whenLoaded('aliases', fn () => $this->aliases->pluck('alias_description')->implode(', ') ?: 'Tidak', 'Tidak'),
+            // its other names: technical, vendor, warehouse (ItemAlias)
+            'names' => $this->whenLoaded('aliases', fn () => $this->aliases->sortBy('id')->map->toRow()->values()),
             'aliases' => $this->whenLoaded('aliases', fn () => $this->aliases->pluck('alias_description')),
             'safety_stock' => $this->whenLoaded('effectiveSafetyStock', fn () => $this->effectiveSafetyStock?->safety_stock),
             'min_pr' => $this->whenLoaded('effectiveSafetyStock', fn () => $this->effectiveSafetyStock?->min_pr),

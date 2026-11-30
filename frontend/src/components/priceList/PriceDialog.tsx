@@ -12,8 +12,9 @@ import { Select } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
 import { useVendors } from '@/features/purchasing/api'
 import {
-  MISSING_LABEL, rupiah, STATUS_LABEL, STATUS_TONE, TAX_OPTIONS, taxKey, usePrice, usePriceActions, usePriceHistory, usePurchaseUnits, type PriceHistory, type PriceStatus,
+  MISSING_LABEL, rupiah, STATUS_LABEL, STATUS_TONE, TAX_OPTIONS, taxKey, usePrice, usePriceActions, usePriceHistory, usePriceReference, usePurchaseUnits, type PriceHistory, type PriceStatus,
 } from '@/features/priceList/api'
+import { LastUpdate } from '@/components/purchasing/LastUpdate'
 import { apiErrorMessage } from '@/lib/api'
 import { cn } from '@/lib/utils'
 
@@ -98,6 +99,9 @@ export function PriceDialog({ target, onClose, onAddTier }: { target: PriceTarge
   }, [p])
 
   const units = usePurchaseUnits(item?.id ?? null)
+  // under the price: when this vendor's price of the item was last updated
+  const ref = usePriceReference(item ? [item.id] : [], !!item)
+  const updates = item ? ref.data?.[item.id]?.find((x) => String(x.vendor_id) === form.vendor_id)?.updates : undefined
   // a new price starts in the item's own unit
   useEffect(() => {
     if (form.unit_id || !units.data?.units.length) return
@@ -105,7 +109,7 @@ export function PriceDialog({ target, onClose, onAddTier }: { target: PriceTarge
     setForm((f) => ({ ...f, unit_id: String(own.unit_id) }))
   }, [units.data, form.unit_id])
   const unit = units.data?.units.find((u) => String(u.unit_id) === form.unit_id)
-  const perBase = useMemo(() => (unit && unit.ratio !== 1 && Number(form.price) > 0 ? Number(form.price) / unit.ratio : null), [unit, form.price])
+  const perBase = useMemo(() => (unit && unit.ratio != null && unit.ratio !== 1 && Number(form.price) > 0 ? Number(form.price) / unit.ratio : null), [unit, form.price])
   const tax = TAX_OPTIONS.find((o) => o.key === form.tax)
   // what is paid per purchase unit, shown as it is typed (the server computes the same)
   const finalPrice = tax && Number(form.price) > 0 ? Math.round(Number(form.price) * (1 + tax.ppn_rate / 100) * 100) / 100 : null
@@ -206,6 +210,7 @@ export function PriceDialog({ target, onClose, onAddTier }: { target: PriceTarge
                 <Input id="pl-price" type="number" min="0" step="any" inputMode="decimal" className="pl-9 tabular-nums" value={form.price} onChange={set('price')} placeholder="0" />
               </div>
               {perBase != null && <p className="text-xs text-muted-foreground">= {rupiah(perBase)} per {units.data?.base}</p>}
+              {item && form.vendor_id && !ref.isLoading && <LastUpdate className="!text-left" updates={updates} now={Number(form.price) || null} unit={unit?.code} label={item.code ?? ''} />}
             </div>
             <div className={field}>
               <Label htmlFor="pl-tax">PPN</Label>
@@ -221,10 +226,6 @@ export function PriceDialog({ target, onClose, onAddTier }: { target: PriceTarge
               <p className="text-xs text-muted-foreground">{tax ? (tax.price_type === 'NETT' ? 'Nett: no PPN on top.' : `Price + PPN ${tax.ppn_rate}%.`) : 'Set the PPN to see it.'}</p>
             </div>
             <div className={field}>
-              <Label htmlFor="pl-ref">Vendor quotation no.</Label>
-              <Input id="pl-ref" maxLength={100} value={form.vendor_ref} onChange={set('vendor_ref')} placeholder="e.g. SPH/123/XI/2026" />
-            </div>
-            <div className={field}>
               <Label>No PI</Label>
               <div className="flex h-10 items-center text-sm">
                 {p?.pi ? <Link to={`/price-list/drafts/${p.pi.id}`} className="font-medium text-primary hover:underline" onClick={onClose}>{p.pi.number}</Link>
@@ -235,8 +236,9 @@ export function PriceDialog({ target, onClose, onAddTier }: { target: PriceTarge
               <Label htmlFor="pl-unit">Purchase UOM</Label>
               <Select id="pl-unit" value={form.unit_id} onChange={set('unit_id')} disabled={!item || units.isLoading}>
                 {!form.unit_id && <option value="">{item ? (units.isLoading ? 'Loading…' : 'No unit for this item') : 'Choose an item first'}</option>}
-                {units.data?.units.map((u) => <option key={u.unit_id} value={u.unit_id}>{u.code}{u.ratio !== 1 ? ` (= ${u.ratio} ${units.data?.base})` : ''}</option>)}
+                {units.data?.units.map((u) => <option key={u.unit_id} value={u.unit_id}>{u.code}{u.mode === 'VARIABLE' ? ' (counted at receipt)' : u.ratio !== 1 ? ` (= ${u.ratio} ${units.data?.base})` : ''}</option>)}
               </Select>
+              {unit?.mode === 'VARIABLE' && <p className="text-xs text-muted-foreground">Stocked in {units.data?.base}. How many {units.data?.base} one {unit.code} holds varies: it is counted at every receipt.</p>}
               {item && units.data && units.data.units.length === 0 && <p className="text-xs text-destructive">This item has no base unit yet. Set it in the UOM menu.</p>}
             </div>
             <div className={field}>

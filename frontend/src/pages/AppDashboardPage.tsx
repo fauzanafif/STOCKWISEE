@@ -7,7 +7,6 @@ import { useMrpDashboard } from '@/features/mrp/api'
 import { launcherApps, type LauncherApp } from '@/lib/launcher'
 import { CardNoteButton, FloatingCardNotes, cardAnchor } from '@/components/dashboard/CardStickyNotes'
 import { useCardStats, useNavCounts, type CardStats } from '@/lib/navCounts'
-import { GRAPH_BUCKETS, type ReminderGraph } from '@/features/reminders/api'
 import { visibleNav } from '@/lib/navigation'
 import { cn } from '@/lib/utils'
 import { useCustomDashboards } from '@/features/customDashboards/api'
@@ -24,35 +23,30 @@ const APPS = { inventory: 'inventory', purchase: 'purchase', manufacturing: 'man
 /** a page of the app: one card of the overview */
 type Page = { to: string; label: string }
 
-const BAR_LABELS: Record<(typeof GRAPH_BUCKETS)[number], string> = { before: 'Before', yesterday: 'Yesterday', today: 'Today', tomorrow: 'Tomorrow', after: 'After' }
-
 /**
- * The card's bar chart, as on Odoo's Inventory Overview: what waits, by when it should be done. Bars before
- * today are late. With nothing waiting, faint placeholder bars (Odoo's sample graph) keep the cards even.
+ * The card's bar chart: one bar named after the feature with what waits in it, and its late / urgent part beside it.
+ * A bar opens the feature's data.
  */
-function CardGraph({ graph }: { graph: ReminderGraph }) {
-  const max = Math.max(...GRAPH_BUCKETS.map((b) => graph[b]))
-  const empty = max === 0
+function CardBars({ page, todo, stats }: { page: Page; todo: number; stats?: CardStats }) {
+  const bars = [
+    { key: 'all', label: page.label, n: todo, tone: 'bg-primary' },
+    { key: 'late', label: 'Late', n: stats?.late ?? 0, tone: 'bg-red-400' },
+    { key: 'urgent', label: 'Urgent', n: stats?.urgent ?? 0, tone: 'bg-amber-400' },
+  ].filter((b) => b.key === 'all' || b.n > 0)
+  const max = Math.max(1, ...bars.map((b) => b.n))
   return (
-    <div className="relative" role="img" aria-label={empty ? 'Nothing to process' : GRAPH_BUCKETS.map((b) => `${BAR_LABELS[b]}: ${graph[b]}`).join(', ')}>
-      <div className="flex h-20 items-end gap-2 border-b border-slate-200 dark:border-slate-700">
-        {GRAPH_BUCKETS.map((b, i) => {
-          const n = graph[b]
-          const pct = empty ? [35, 55, 80, 45, 25][i] : Math.max(n ? 6 : 0, (n / max) * 100)
-          const late = b === 'before' || b === 'yesterday'
-          return (
-            <div key={b} className="flex h-full flex-1 flex-col items-center justify-end" title={empty ? undefined : `${BAR_LABELS[b]}: ${n}`}>
-              {!empty && n > 0 && <span className="mb-0.5 text-[11px] tabular-nums text-slate-500 dark:text-slate-400">{n}</span>}
-              <div style={{ height: `${pct}%` }} className={cn('w-full max-w-9 rounded-t-sm',
-                empty ? 'bg-slate-100 dark:bg-slate-800' : late ? 'bg-red-400/80 dark:bg-red-500/70' : b === 'today' ? 'bg-primary' : 'bg-primary/55')} />
-            </div>
-          )
-        })}
+    <div role="img" aria-label={bars.map((b) => `${b.label}: ${b.n}`).join(', ')}>
+      <div className="flex h-20 items-end gap-3 border-b border-slate-200 dark:border-slate-700">
+        {bars.map((b) => (
+          <Link key={b.key} to={page.to} title={`${b.label}: ${b.n}`} className="group flex h-full max-w-24 flex-1 flex-col items-center justify-end">
+            <span className="mb-0.5 text-[11px] font-medium tabular-nums text-slate-600 dark:text-slate-300">{b.n}</span>
+            <span style={{ height: `${Math.max(6, (b.n / max) * 100)}%` }} className={cn('w-full rounded-t-sm transition-opacity group-hover:opacity-80', b.tone)} />
+          </Link>
+        ))}
       </div>
-      <div className="mt-1 flex gap-2">
-        {GRAPH_BUCKETS.map((b) => <span key={b} className="flex-1 truncate text-center text-[11px] text-slate-500 dark:text-slate-400">{BAR_LABELS[b]}</span>)}
+      <div className="mt-1 flex gap-3">
+        {bars.map((b) => <span key={b.key} className="line-clamp-2 max-w-24 flex-1 text-center text-[11px] leading-tight text-slate-500 dark:text-slate-400" title={b.label}>{b.label}</span>)}
       </div>
-      {empty && <span className="absolute inset-x-0 top-6 text-center text-xs text-slate-400">Nothing to process</span>}
     </div>
   )
 }
@@ -91,7 +85,7 @@ function Figures({ figures }: { figures: Figure[] }) {
 function Card({ page, todo, stats, figures }: { page: Page; todo?: number; stats?: CardStats; figures?: Figure[] }) {
   const board = useContext(Board)
   return (
-    <article aria-label={page.label} className="flex flex-col justify-between gap-4 rounded-md border border-slate-200 bg-white p-4 shadow-[0_1px_2px_rgb(15_23_42/0.04)] transition-shadow hover:shadow-[0_4px_12px_rgb(15_23_42/0.08)] dark:border-slate-800 dark:bg-slate-900">
+    <article aria-label={page.label} className="flex flex-col gap-4 rounded-md border border-slate-200 bg-white p-4 shadow-[0_1px_2px_rgb(15_23_42/0.04)] transition-shadow hover:shadow-[0_4px_12px_rgb(15_23_42/0.08)] dark:border-slate-800 dark:bg-slate-900">
       <div className="flex items-center justify-between gap-2">
         <Link to={page.to} className="min-w-0 truncate text-[15px] font-semibold text-slate-800 hover:text-primary dark:text-slate-100">{page.label}</Link>
         {board && <CardNoteButton anchor={cardAnchor(board.appKey, page.to)} label={page.label} boardRef={board.ref} />}
@@ -109,7 +103,7 @@ function Card({ page, todo, stats, figures }: { page: Page; todo?: number; stats
         )}
       </div>
       {figures && figures.length > 0 && <Figures figures={figures} />}
-      {stats && <CardGraph graph={stats.graph} />}
+      {!!todo && <CardBars page={page} todo={todo} stats={stats} />}
     </article>
   )
 }
@@ -141,6 +135,13 @@ function pagesOf(app: LauncherApp): Page[] {
   return entries.flatMap((m) => (m.children?.length ? m.children : [m])).map((p) => ({ to: p.to, label: p.label }))
 }
 
+/** Masters and reports: no card on the Overview, which shows the documents that are worked on. */
+const NOT_OPERATIONS = new Set(['/items?kind=BARANG', '/items?kind=JASA', '/item-categories', '/uom', '/warehouses', '/stock-card', '/inventory/analysis',
+  '/master-data/quality', '/customers', '/vendors', '/price-list', '/mrp/boms', '/mrp/history', '/disassembly/history'])
+
+/** Documents of other apps the warehouse follows too: on the Inventory Overview beside its own (when the user may open them). */
+const EXTRA: Partial<Record<string, string[]>> = { inventory: ['/purchase-orders/siap-po', '/purchase-orders', '/purchase-returns', '/sales-orders', '/mrp/orders'] }
+
 /** The custom dashboards of this workspace (mine and shared), and a way to add one; the built-in one stays first. */
 function CustomDashboardsMenu({ appKey }: { appKey: string }) {
   const { data } = useCustomDashboards(appKey)
@@ -168,15 +169,19 @@ export type OverviewApp = keyof typeof APPS
 
 /**
  * An app's Overview: simple cards, one per feature of the app in the order of its menu bar, each with what waits
- * to be processed and its bars by date, and sticky notes on them. Shown on the one Dashboard when the app's button
+ * to be processed and a bar chart of it (named after the feature, its late / urgent part), and sticky notes on them. Shown on the one Dashboard when the app's button
  * is chosen; nothing shows when the user may open nothing of the app.
  */
 export function AppOverview({ appKey }: { appKey: OverviewApp }) {
   const { hasPermission, hasRole } = useAuth()
   const boardRef = useRef<HTMLDivElement>(null)
-  const app = launcherApps(visibleNav(hasPermission, hasRole('super_admin')), hasPermission).apps.find((a) => a.key === appKey)
+  const apps = launcherApps(visibleNav(hasPermission, hasRole('super_admin')), hasPermission).apps
+  const app = apps.find((a) => a.key === appKey)
   if (!app) return null
-  const pages = pagesOf(app)
+  const own = pagesOf(app).filter((p) => !NOT_OPERATIONS.has(p.to))
+  const others = apps.filter((a) => a.key !== appKey).flatMap(pagesOf)
+  const extra = (EXTRA[appKey] ?? []).flatMap((to) => (own.some((p) => p.to === to) ? [] : others.filter((p) => p.to === to).slice(0, 1)))
+  const pages = [...own, ...extra]
 
   return (
     <section aria-label={`${app.label} overview`} className="space-y-2">

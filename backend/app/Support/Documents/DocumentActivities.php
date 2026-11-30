@@ -171,6 +171,11 @@ final class DocumentActivities
             'receipt' => "/ri/{$id}",
             'purchase_return' => "/purchase-returns/{$id}",
             'price_list_draft' => "/price-list/drafts/{$id}",
+            'stock_adjustment' => "/stock-adjustments/{$id}",
+            'stock_opname' => "/stock-opnames/{$id}",
+            'mrp_order' => "/mrp/orders/{$id}",
+            'disassembly_order' => "/disassembly/orders/{$id}",
+            'sales_order' => "/sales-orders/{$id}",
             default => '/',
         };
     }

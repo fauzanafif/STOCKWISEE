@@ -18,7 +18,8 @@ class NotificationController extends Controller
     {
         $perPage = min((int) $request->integer('per_page', 20), 50);
 
-        $page = $request->user()->notifications()->paginate($perPage);
+        // newest first; the id settles notifications made in the same second
+        $page = $request->user()->notifications()->reorder()->orderByDesc('created_at')->orderByDesc('id')->paginate($perPage);
 
         return response()->json([
             'data' => collect($page->items())->map(fn ($n) => $this->row($n)),

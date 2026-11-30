@@ -222,12 +222,13 @@ class TrackingFlowTest extends TestCase
     {
         $this->actingAsRole('admin_gudang', ['site_id' => $this->site->id]);
         $item = Item::factory()->create();
-        $lend = $this->postJson('/api/lend', ['item_id' => $item->id, 'qty' => 5, 'borrower_name' => 'A'])->json('data');
+        // on loan (an estimate given): a row with nothing but the item is INCOMPLETE and cannot be returned yet
+        $lend = $this->postJson('/api/lend', ['item_id' => $item->id, 'qty' => 5, 'borrower_name' => 'A', 'est_days' => 7])->json('data');
 
         $this->putJson("/api/lend/{$lend['id']}", ['qty' => 8, 'borrower_name' => 'B'])
             ->assertOk()->assertJsonPath('data.qty', 8)->assertJsonPath('data.borrower_name', 'B');
 
-        $this->postJson("/api/lend/{$lend['id']}/return", ['qty' => 8]);
+        $this->postJson("/api/lend/{$lend['id']}/return", ['qty' => 8])->assertOk();
         // like STPP / the Excel a returned row can still be corrected inline — but not deleted
         $this->putJson("/api/lend/{$lend['id']}", ['borrower_name' => 'C'])
             ->assertOk()->assertJsonPath('data.borrower_name', 'C')->assertJsonPath('data.status', 'RETURNED');
@@ -241,12 +242,13 @@ class TrackingFlowTest extends TestCase
     public function test_borrow_can_be_edited_and_deleted_while_open_only(): void
     {
         $this->actingAsRole('admin_gudang', ['site_id' => $this->site->id]);
-        $borrow = $this->postJson('/api/borrow', ['description_raw' => 'Trafo', 'qty' => 1, 'lender_name' => 'X'])->json('data');
+        // borrowed (its incoming document given): a row without it is INCOMPLETE and cannot be returned yet
+        $borrow = $this->postJson('/api/borrow', ['description_raw' => 'Trafo', 'qty' => 1, 'lender_name' => 'X', 'in_doc_no' => 'BPB-01'])->json('data');
 
         $this->putJson("/api/borrow/{$borrow['id']}", ['lender_name' => 'Y'])
             ->assertOk()->assertJsonPath('data.lender_name', 'Y');
 
-        $this->postJson("/api/borrow/{$borrow['id']}/return", ['qty' => 1]);
+        $this->postJson("/api/borrow/{$borrow['id']}/return", ['qty' => 1])->assertOk();
         $this->putJson("/api/borrow/{$borrow['id']}", ['return_note' => 'ok'])
             ->assertOk()->assertJsonPath('data.status', 'RETURNED');
         $this->deleteJson("/api/borrow/{$borrow['id']}")->assertStatus(422);

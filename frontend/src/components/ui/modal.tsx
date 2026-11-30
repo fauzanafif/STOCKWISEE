@@ -19,15 +19,22 @@ interface ModalProps {
 
 const WIDTHS = ['max-w-sm', 'max-w-md', 'max-w-lg', 'max-w-xl', 'max-w-2xl', 'max-w-3xl', 'max-w-4xl', 'max-w-5xl', 'max-w-6xl', 'max-w-7xl']
 
+// the dialogs open, in the order they opened: Escape closes only the one on top (a picker over a form)
+const openDialogs: number[] = []
+let dialogSeq = 0
+
 function useDialogKeys(open: boolean, onClose: () => void) {
   useEffect(() => {
     if (!open) return
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
+    const id = ++dialogSeq
+    openDialogs.push(id)
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && openDialogs[openDialogs.length - 1] === id && onClose()
     document.addEventListener('keydown', onKey)
     document.body.style.overflow = 'hidden'
     return () => {
       document.removeEventListener('keydown', onKey)
-      document.body.style.overflow = ''
+      openDialogs.splice(openDialogs.indexOf(id), 1)
+      if (openDialogs.length === 0) document.body.style.overflow = ''
     }
   }, [open, onClose])
 }

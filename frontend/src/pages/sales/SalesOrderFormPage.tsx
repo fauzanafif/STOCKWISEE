@@ -1,0 +1,235 @@
+import { useRef, useState } from 'react'
+import { useNavigate, useParams } from 'react-router-dom'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { Loader2, Plus, Trash2, X } from 'lucide-react'
+import { api, apiErrorMessage } from '@/lib/api'
+import { toast } from '@/lib/notify'
+import { matchesWords } from '@/lib/search'
+import { useAuth } from '@/auth/AuthContext'
+import { deleteSoFile, downloadSoFile, uploadSoFiles, useCustomers, useSaveSo, useSo, type Customer, type SoDetail } from '@/features/salesOrders/api'
+import { SoFiles } from '@/components/sales/SoFiles'
+import { DeliveryMethodField, type DeliveryMethod } from '@/components/sales/DeliveryMethod'
+import { fmtQty } from '@/features/mrp/api'
+import { useItemLookup, type ItemLookupResult } from '@/features/inventory/api'
+import { CustomerForm } from './CustomersPage'
+import { BackLink } from '@/components/BackLink'
+import { DetailFallback } from '@/components/DetailFallback'
+import { PageHeader } from '@/components/PageHeader'
+import { Button } from '@/components/ui/button'
+import { Card } from '@/components/ui/card'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { Select } from '@/components/ui/select'
+import { Textarea } from '@/components/ui/textarea'
+
+interface Line { key: string; item_id: number | null; code: string | null; description: string; unit: string; baseUnit: string | null; qty: string; note: string; price: string; discount: string }
+let seq = 0
+const emptyLine = (): Line => ({ key: `n${++seq}`, item_id: null, code: null, description: '', unit: '', baseUnit: null, qty: '', note: '', price: '', discount: '' })
+/** "1.250,5" and "1250.5" both read as the number */
+const num = (v: string) => {
+  const t = v.trim().replace(/\s/g, '')
+  if (/^\d{1,3}(\.\d{3})+(,\d+)?$/.test(t)) return Number(t.replace(/\./g, '').replace(',', '.'))
+  return Number(t.replace(',', '.') || 0)
+}
+const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` }
+/** Units people usually type; any other is fine too. */
+const UNITS = ['PCS', 'UNIT', 'SET', 'BOX', 'PACK', 'ROLL', 'LEMBAR', 'RIM', 'BOTOL', 'KALENG', 'METER', 'LITER', 'KG', 'PASANG', 'LUSIN']
+
+/** The units an item of the master can be sold in. */
+export function UnitSelect({ line, onChange }: { line: Pick<Line, 'item_id' | 'unit' | 'baseUnit' | 'description'>; onChange: (unit: string) => void }) {
+  const { data } = useQuery({
+    queryKey: ['sales-orders', 'units', line.item_id],
+    queryFn: async () => (await api.get<{ data: { unit_id: number; code: string; ratio: number }[] }>(`/api/sales-orders/items/${line.item_id}/units`)).data.data,
+  })
+  const units = data ?? (line.unit ? [{ unit_id: 0, code: line.unit, ratio: 1 }] : [])
+  return (
+    <Select className="h-9" aria-label={`Unit ${line.description}`} value={line.unit} onChange={(e) => onChange(e.target.value)}>
+      {units.map((u) => <option key={u.code} value={u.code} title={u.ratio !== 1 ? `1 = ${fmtQty(u.ratio)} ${line.baseUnit}` : undefined}>{u.code}</option>)}
+    </Select>
+  )
+}
+
+/**
+ * The item name, typed freely (admin sales does not have to know the warehouse's names): the warehouse matches it later.
+ * While typing, items of the master that look alike are offered; picking one is optional.
+ */
+function NameInput({ line, onType, onPick }: { line: Line; onType: (v: string) => void; onPick: (it: ItemLookupResult) => void }) {
+  const [open, setOpen] = useState(false)
+  const lookup = useItemLookup(open && !line.item_id ? line.description : '')
+  const found = (lookup.data ?? []).slice(0, 8)
+  return (
+    <div className="relative" onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOpen(false) }}>
+      <Input data-name aria-label={`Item name ${line.key}`} placeholder="e.g. thick notebook, blue cover" maxLength={400} value={line.description}
+        onFocus={() => setOpen(true)} onChange={(e) => { onType(e.target.value); setOpen(true) }} />
+      {line.item_id ? <div className="mt-0.5 text-[11px] text-emerald-700">{line.code} · from the Product Master</div> : null}
+      {open && !line.item_id && found.length > 0 && (
+        <ul className="absolute z-20 mt-1 max-h-64 w-full min-w-[20rem] overflow-auto rounded-md border bg-card text-sm shadow-md">
+          <li className="px-3 py-1.5 text-[11px] text-muted-foreground">Maybe one of these (optional): otherwise the warehouse matches it</li>
+          {found.map((it) => (
+            <li key={it.id}><button type="button" className="block w-full px-3 py-2 text-left hover:bg-muted" onClick={() => { onPick(it); setOpen(false) }}>
+              <span className="text-[13px] text-muted-foreground">{it.code}</span> {it.description}</button></li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+}
+
+export function CustomerPicker({ value, onChange }: { value: Customer | null; onChange: (c: Customer | null) => void }) {
+  const { hasPermission } = useAuth()
+  const { data } = useCustomers({ is_active: '1' })
+  const [q, setQ] = useState('')
+  const [open, setOpen] = useState(false)
+  const [adding, setAdding] = useState(false)
+  if (value) {
+    return (
+      <div className="flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-sm">
+        <div className="min-w-0"><div className="font-medium">{value.name}</div>{value.address && <div className="truncate text-xs text-muted-foreground">{value.address}</div>}</div>
+        <Button variant="ghost" size="sm" aria-label="Change customer" onClick={() => onChange(null)}><X className="size-4" /></Button>
+      </div>
+    )
+  }
+  const rows = (data ?? []).filter((c) => matchesWords(`${c.name} ${c.code ?? ''} ${c.address ?? ''}`, q)).slice(0, 30)
+  return (
+    <div className="relative" onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOpen(false) }}>
+      <div className="flex gap-2">
+        <Input aria-label="Customer" placeholder="Search customer…" value={q} onFocus={() => setOpen(true)} onChange={(e) => { setQ(e.target.value); setOpen(true) }} />
+        {hasPermission('master.customer.manage') && <Button type="button" variant="outline" size="sm" className="h-10" onClick={() => setAdding(true)}><Plus className="size-4" /> New</Button>}
+      </div>
+      {open && (
+        <ul className="absolute z-20 mt-1 max-h-64 w-full overflow-auto rounded-md border bg-card shadow-md">
+          {rows.length === 0 && <li className="px-3 py-2 text-sm text-muted-foreground">No customers.</li>}
+          {rows.map((c) => <li key={c.id}><button type="button" className="block w-full px-3 py-2 text-left text-sm hover:bg-muted" onClick={() => { onChange(c); setOpen(false) }}>{c.name}{c.address && <span className="block truncate text-xs text-muted-foreground">{c.address}</span>}</button></li>)}
+        </ul>
+      )}
+      {adding && <CustomerForm name={q} onClose={() => setAdding(false)} onSaved={onChange} />}
+    </div>
+  )
+}
+
+function SoForm({ so }: { so?: SoDetail }) {
+  const navigate = useNavigate()
+  const save = useSaveSo()
+  const [customer, setCustomer] = useState<Customer | null>(so?.customer ?? null)
+  const [h, setH] = useState({ customer_po: so?.customer_po ?? '', order_date: so?.order_date ?? today(), delivery_date: so?.delivery_date ?? '', delivery_address: so?.delivery_address ?? '', payment_terms: so?.payment_terms ?? '', notes: so?.notes ?? '' })
+  // a price already on an older order is kept as it is
+  const [lines, setLines] = useState<Line[]>(() => [...(so?.lines ?? []).map((l) => ({ key: `l${l.id}`, item_id: l.item_id, code: l.item_code, description: l.description ?? '', unit: l.unit ?? '', baseUnit: l.base_unit, qty: String(l.qty), note: l.note ?? '', price: l.price ? String(l.price) : '', discount: l.discount_pct ? String(l.discount_pct) : '' })), emptyLine()])
+  const [err, setErr] = useState<string | null>(null)
+  // how the goods reach the customer: always asked
+  const [method, setMethod] = useState<DeliveryMethod | ''>(so?.delivery_method ?? '')
+  const [methodNote, setMethodNote] = useState(so?.delivery_note ?? '')
+  // documents: on a new order picked here and uploaded with it; on a draft uploaded at once
+  const qc = useQueryClient()
+  const [pending, setPending] = useState<File[]>([])
+  const [uploading, setUploading] = useState(false)
+  const filesReady = so ? so.attachments_ready !== false : true
+  const pick = async (files: File[], tooBig?: string) => {
+    if (tooBig) toast.error(tooBig)
+    if (!files.length) return
+    if (!so) return setPending((p) => [...p, ...files].slice(0, 10))
+    setUploading(true)
+    try { qc.setQueryData(['sales-orders', so.id], await uploadSoFiles(so.id, files)); toast.success('Documents uploaded.') } catch (e) { toast.error(apiErrorMessage(e)) } finally { setUploading(false) }
+  }
+  const root = useRef<HTMLDivElement>(null)
+  const set = (k: keyof typeof h) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setH((x) => ({ ...x, [k]: e.target.value }))
+  const change = (key: string, patch: Partial<Line>) => setLines((ls) => ls.map((l) => (l.key === key ? { ...l, ...patch } : l)))
+  const remove = (key: string) => setLines((ls) => (ls.length > 1 ? ls.filter((l) => l.key !== key) : [emptyLine()]))
+  const filled = lines.filter((l) => l.description.trim() || l.qty.trim())
+  const add = () => { setLines((ls) => [...ls, emptyLine()]); setTimeout(() => { const all = root.current?.querySelectorAll<HTMLInputElement>('[data-name]'); all?.[all.length - 1]?.focus() }, 0) }
+
+  const submit = () => {
+    setErr(null)
+    if (!customer) return setErr('Select the customer.')
+    if (filled.length === 0) return setErr('Fill in at least one item.')
+    if (!method) return setErr('Choose how the goods reach the customer (delivered by us, picked up, or parcel).')
+    const bad = filled.findIndex((l) => !l.description.trim() || !(num(l.qty) > 0))
+    if (bad >= 0) return setErr(`Item ${bad + 1}: fill in the item name and quantity (more than 0).`)
+    save.mutate({
+      id: so?.id,
+      data: {
+        customer_id: customer.id, customer_po: h.customer_po.trim() || null, order_date: h.order_date, delivery_date: h.delivery_date || null, delivery_address: h.delivery_address.trim() || null,
+        payment_terms: h.payment_terms.trim() || null, ppn_rate: so?.ppn_rate ?? 11, notes: h.notes.trim() || null,
+        delivery_method: method, delivery_note: methodNote.trim() || null,
+        lines: filled.map((l) => ({ item_id: l.item_id, description: l.description.trim(), qty: String(num(l.qty)), unit: l.unit.trim() || null, price: String(num(l.price)), discount_pct: String(num(l.discount)), note: l.note.trim() || null })),
+      },
+    }, {
+      onSuccess: async (d) => {
+        toast.success(so ? 'Sales Order saved.' : `${d.number} created.`)
+        // the documents picked go up with the new order; a failure is said, the order stays
+        if (!so && pending.length) {
+          try { await uploadSoFiles(d.id, pending) } catch (e) { toast.error(`Documents not uploaded: ${apiErrorMessage(e)}`) }
+        }
+        navigate(`/sales-orders/${d.id}`, { replace: true })
+      },
+      onError: (e) => setErr(apiErrorMessage(e)),
+    })
+  }
+
+  return (
+    <div className="space-y-4">
+      <BackLink to={so ? `/sales-orders/${so.id}` : '/sales-orders'} label={so ? so.number : 'Sales Orders'} />
+      <PageHeader title={so ? `Edit ${so.number}` : 'New Sales Order'} actions={<Button size="sm" disabled={save.isPending} onClick={submit}>{save.isPending && <Loader2 className="size-4 animate-spin" />} Save draft</Button>} />
+      <Card className="grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="space-y-1.5 sm:col-span-2"><Label>Customer *</Label><CustomerPicker value={customer} onChange={(c) => { setCustomer(c); if (c?.address && !h.delivery_address) setH((x) => ({ ...x, delivery_address: c.address ?? '' })) }} /></div>
+        <div className="space-y-1.5"><Label htmlFor="so-po">Customer PO no.</Label><Input id="so-po" maxLength={60} value={h.customer_po} onChange={set('customer_po')} /></div>
+        <div className="space-y-1.5"><Label htmlFor="so-terms">Payment terms</Label><Input id="so-terms" maxLength={100} placeholder="e.g. Net 30" value={h.payment_terms} onChange={set('payment_terms')} /></div>
+        <div className="space-y-1.5"><Label htmlFor="so-date">Order date *</Label><Input id="so-date" type="date" value={h.order_date} onChange={set('order_date')} /></div>
+        <div className="space-y-1.5"><Label htmlFor="so-del">Delivery date</Label><Input id="so-del" type="date" min={h.order_date} value={h.delivery_date} onChange={set('delivery_date')} /></div>
+        <div className="space-y-1.5 sm:col-span-2"><Label htmlFor="so-addr">Delivery address</Label><Input id="so-addr" maxLength={255} value={h.delivery_address} onChange={set('delivery_address')} /></div>
+        <div className="space-y-1.5 sm:col-span-2 lg:col-span-4"><Label>Delivery *</Label>
+          <DeliveryMethodField value={method} note={methodNote} onChange={setMethod} onNote={setMethodNote} /></div>
+        {filesReady && (
+          <div className="space-y-1.5 sm:col-span-2"><Label>Documents</Label>
+            <SoFiles saved={so?.attachments ?? []} pending={pending} busy={uploading} onPick={pick}
+              onOpen={so ? (id) => { const f = so.attachments?.find((x) => x.id === id); if (f) void downloadSoFile(so.id, f) } : undefined}
+              onRemoveSaved={so ? async (id) => { try { qc.setQueryData(['sales-orders', so.id], await deleteSoFile(so.id, id)) } catch (e) { toast.error(apiErrorMessage(e)) } } : undefined}
+              onRemovePending={(i) => setPending((p) => p.filter((_, j) => j !== i))} />
+          </div>
+        )}
+      </Card>
+
+      <div ref={root} className="overflow-visible rounded-lg border bg-card">
+        <div className="flex items-center justify-between border-b bg-muted/40 px-3 py-2">
+          <span className="text-sm font-semibold">Ordered items</span>
+          <span className="text-xs text-muted-foreground">{filled.length} items · write the name as the customer says it; the warehouse matches it</span>
+        </div>
+        <datalist id="so-units">{UNITS.map((u) => <option key={u} value={u} />)}</datalist>
+        <div className="hidden grid-cols-[2rem_minmax(0,1.6fr)_6rem_7rem_minmax(0,1fr)_2.25rem] gap-2 border-b px-3 py-2 text-xs font-medium text-muted-foreground sm:grid">
+          <span>#</span><span>Item name *</span><span className="text-right">Quantity *</span><span>Unit</span><span>Notes</span><span />
+        </div>
+        <ul className="divide-y">
+          {lines.map((l, i) => (
+            <li key={l.key} className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_2.25rem] gap-2 px-3 py-2.5 sm:grid-cols-[2rem_minmax(0,1.6fr)_6rem_7rem_minmax(0,1fr)_2.25rem] sm:items-start">
+              <span className="hidden pt-2 text-sm tabular-nums text-muted-foreground sm:block">{i + 1}</span>
+              <div className="col-span-3 sm:col-span-1">
+                <NameInput line={l} onType={(v) => change(l.key, { description: v, ...(l.item_id ? { item_id: null, code: null, baseUnit: null } : {}) })}
+                  onPick={(it) => change(l.key, { item_id: it.id, code: it.code, description: it.description, unit: it.unit ?? l.unit, baseUnit: it.unit })} />
+              </div>
+              <Input className="text-right tabular-nums" inputMode="decimal" aria-label={`Quantity ${i + 1}`} placeholder="0" value={l.qty} onChange={(e) => change(l.key, { qty: e.target.value })} />
+              {l.item_id ? <UnitSelect line={l} onChange={(unit) => change(l.key, { unit })} />
+                : <Input list="so-units" aria-label={`Unit ${i + 1}`} placeholder="PCS" maxLength={20} value={l.unit} onChange={(e) => change(l.key, { unit: e.target.value })} />}
+              <Input className="col-span-2 sm:col-span-1" aria-label={`Notes ${i + 1}`} placeholder="Optional" maxLength={255} value={l.note} onChange={(e) => change(l.key, { note: e.target.value })} />
+              <Button variant="ghost" size="sm" aria-label={`Remove item ${i + 1}`} onClick={() => remove(l.key)}><Trash2 className="size-4" /></Button>
+            </li>
+          ))}
+        </ul>
+        <div className="border-t px-3 py-2"><Button variant="outline" size="sm" onClick={add}><Plus className="size-4" /> Add item</Button></div>
+        <div className="space-y-1.5 border-t p-4"><Label htmlFor="so-notes">Notes</Label><Textarea id="so-notes" rows={3} maxLength={2000} value={h.notes} onChange={set('notes')} /></div>
+      </div>
+      {err && <p role="alert" className="text-sm text-destructive">{err}</p>}
+    </div>
+  )
+}
+
+/** New Sales Order, or an existing draft. */
+export function SalesOrderFormPage() {
+  const { id } = useParams()
+  return id ? <EditForm id={Number(id)} /> : <SoForm />
+}
+
+function EditForm({ id }: { id: number }) {
+  const { data, isLoading } = useSo(id)
+  if (isLoading || !data) return <DetailFallback loading={isLoading} />
+  if (data.status !== 'DRAFT') return <p className="mt-10 text-center text-sm text-muted-foreground">{data.number} is no longer a draft.</p>
+  return <SoForm key={data.id} so={data} />
+}

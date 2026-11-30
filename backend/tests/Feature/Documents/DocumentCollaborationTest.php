@@ -56,7 +56,7 @@ class DocumentCollaborationTest extends TestCase
     {
         app(StockLedgerService::class)->record(['type' => 'STOCK_IN', 'item_id' => $this->item->id, 'warehouse_id' => $this->warehouse->id, 'qty' => 4]);
         $karyawan = $this->actingAsRole('karyawan', ['name' => 'SITI']);
-        $req = $this->postJson('/api/item-requests', ['divisi' => 'HRD', 'lines' => [['deskripsi_barang' => 'kertas hvs a4', 'qty' => 10, 'satuan' => 'RIM']]])->assertCreated()->json('data');
+        $req = $this->postJson('/api/item-requests', ['needed_date' => '2026-12-31', 'divisi' => 'HRD', 'lines' => [['deskripsi_barang' => 'kertas hvs a4', 'qty' => 10, 'satuan' => 'RIM']]])->assertCreated()->json('data');
         $this->actingAsRole('admin_gudang', ['name' => 'ADMIN GUDANG']);
         $this->postJson("/api/item-requests/{$req['id']}/process", ['lines' => [$req['lines'][0]['id'] => ['item_id' => $this->item->id]], 'npbg' => ['pelanggan' => 'HRD']])->assertOk();
         $this->actingAsRole('manager');
@@ -70,6 +70,31 @@ class DocumentCollaborationTest extends TestCase
     private function relatedGroups(string $type, int $id): array
     {
         return collect($this->getJson("/api/documents/{$type}/{$id}/related")->assertOk()->json('data.groups'))->keyBy('type')->all();
+    }
+
+    public function test_notes_on_a_stock_opname_a_manufacturing_and_a_disassembly_order_are_seen_by_the_others(): void
+    {
+        $opname = \App\Models\StockOpname::create(['number' => 'SO/T/1', 'site_id' => $this->warehouse->site_id, 'warehouse_id' => $this->warehouse->id, 'scheduled_date' => now()->toDateString(), 'status' => 'DRAFT']);
+        $bom = DB::table('mrp_boms')->insertGetId(['code' => 'BOM/T/1', 'item_id' => $this->item->id, 'revision' => 1]);
+        $base = ['mrp_bom_id' => $bom, 'bom_code' => 'BOM/T/1', 'bom_revision' => 1, 'item_id' => $this->item->id, 'planned_qty' => 1];
+        $docs = [
+            'stock_opname' => $opname->id,
+            'mrp_order' => DB::table('mrp_productions')->insertGetId($base + ['number' => 'MO/T/1']),
+            'disassembly_order' => DB::table('disassembly_orders')->insertGetId($base + ['number' => 'DSA/T/1', 'source_warehouse_id' => $this->warehouse->id]),
+        ];
+        foreach ($docs as $type => $id) {
+            $this->actingAsRole('admin_gudang', ['name' => 'ADMIN GUDANG']);
+            $this->postJson("/api/documents/{$type}/{$id}/messages", ['kind' => 'NOTE', 'body' => 'hitung ulang rak 3'])->assertCreated();
+            // the Direktur, who opens the document too, reads it and answers
+            $this->actingAsRole('direktur');
+            $this->assertSame('hitung ulang rak 3', $this->getJson("/api/documents/{$type}/{$id}/feed")->assertOk()->json('data.0.body'));
+            $this->postJson("/api/documents/{$type}/{$id}/messages", ['kind' => 'NOTE', 'body' => 'ok'])->assertCreated();
+            $this->getJson("/api/documents/{$type}/{$id}/activities")->assertOk();
+            $this->getJson("/api/documents/{$type}/{$id}/related")->assertOk();
+            // who may not open it, may not read it
+            $this->actingAsRole('karyawan');
+            $this->getJson("/api/documents/{$type}/{$id}/feed")->assertForbidden();
+        }
     }
 
     // ------------------------------------------------------------------ Smart Buttons / relations

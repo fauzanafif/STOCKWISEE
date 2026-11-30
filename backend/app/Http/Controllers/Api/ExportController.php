@@ -350,7 +350,7 @@ class ExportController extends Controller
             // yang sama dipakai NpbgController::index().
             'npbg' => (function () use ($request) {
                 $query = Npbg::query();
-                if ($s = $request->string('search')->trim()->value()) {
+                foreach (\App\Support\LooseSearch::words($request->string('search')->value()) as $s) {
                     $query->where(fn ($q) => $q->where('no_npbg', 'like', "%{$s}%")
                         ->orWhere('kode_barang', 'like', "%{$s}%")
                         ->orWhereLoose('deskripsi_barang', $s)
@@ -392,7 +392,7 @@ class ExportController extends Controller
                 // free text, word by word: every word must be found somewhere on
                 // this PPB line — no. PPB, barang, peminta, divisi, catatan, atau
                 // no. PO/RI yang terhubung
-                foreach (preg_split('/\s+/', $request->string('search')->trim()->value(), -1, PREG_SPLIT_NO_EMPTY) as $w) {
+                foreach (\App\Support\LooseSearch::words($request->string('search')->value()) as $w) {
                     $query->where(fn ($q) => $q->where('no_ppb', 'like', "%{$w}%")
                         ->orWhereLoose('kode_barang', $w)
                         ->orWhereLoose('deskripsi_barang', $w)
@@ -448,7 +448,7 @@ class ExportController extends Controller
                 $request->whenFilled('date_from', fn ($v) => $query->whereDate('purchase_orders.date', '>=', $v));
                 $request->whenFilled('date_to', fn ($v) => $query->whereDate('purchase_orders.date', '<=', $v));
                 $request->whenFilled('source', fn ($v) => $v === 'accurate' ? $query->whereNotNull('purchase_orders.accurate_po_id') : ($v === 'internal' ? $query->whereNull('purchase_orders.accurate_po_id') : null));
-                foreach (preg_split('/\s+/', $request->string('search')->trim()->value(), -1, PREG_SPLIT_NO_EMPTY) as $w) {
+                foreach (\App\Support\LooseSearch::words($request->string('search')->value()) as $w) {
                     $query->where(fn ($q) => $q->where('purchase_orders.number', 'like', "%{$w}%")
                         ->orWhere('purchase_orders.notes', 'like', "%{$w}%")
                         ->orWhereHas('purchaseOrder.vendor', fn ($v) => $v->where('name', 'like', "%{$w}%")->orWhere('code', 'like', "%{$w}%"))
@@ -479,7 +479,7 @@ class ExportController extends Controller
                 );
                 // free text, word by word: every word must be found somewhere on
                 // this RI line — no. RI, barang, vendor, pemeriksa, no. PPB/PO, dll
-                foreach (preg_split('/\s+/', $request->string('search')->trim()->value(), -1, PREG_SPLIT_NO_EMPTY) as $w) {
+                foreach (\App\Support\LooseSearch::words($request->string('search')->value()) as $w) {
                     $query->where(fn ($q) => $q->where('no_ri', 'like', "%{$w}%")
                         ->orWhereLoose('kode_barang', $w)
                         ->orWhereLoose('deskripsi_barang', $w)
@@ -498,6 +498,9 @@ class ExportController extends Controller
                 $request->whenFilled('date_to', fn ($v) => $query->whereDate('tgl_ri', '<=', $v));
 
                 $columns = self::riColumns();
+                if (! \App\Support\Prices::purchase($request->user())) {
+                    unset($columns['harga']);
+                }
                 $keys = self::requestedColumnKeys($request, $columns);
                 $flat = collect($keys)->flatMap(fn ($k) => $columns[$k])->values();
 
@@ -516,7 +519,10 @@ class ExportController extends Controller
                 $request->whenFilled('source', fn ($v) => $v === 'accurate'
                     ? $query->whereNotNull('accurate_itemadj_id')
                     : ($v === 'internal' ? $query->whereNull('accurate_itemadj_id') : null));
-                $request->whenFilled('search', fn ($v) => $query->where('number', 'like', '%'.trim((string) $v).'%'));
+                foreach (\App\Support\LooseSearch::words($request->string('search')->value()) as $w) {
+                    $query->where(fn ($q) => $q->where('number', 'like', "%{$w}%")->orWhere('notes', 'like', "%{$w}%")
+                        ->orWhereHas('warehouse', fn ($h) => $h->where('code', 'like', "%{$w}%")->orWhere('name', 'like', "%{$w}%")));
+                }
                 $request->whenFilled('date_from', fn ($v) => $query->whereDate('scheduled_date', '>=', $v));
                 $request->whenFilled('date_to', fn ($v) => $query->whereDate('scheduled_date', '<=', $v));
 
@@ -551,12 +557,11 @@ class ExportController extends Controller
                 $request->whenFilled('opname_id', fn ($v) => $query->where('so.id', (int) $v));
                 $request->whenFilled('date_from', fn ($v) => $query->whereDate('so.scheduled_date', '>=', $v));
                 $request->whenFilled('date_to', fn ($v) => $query->whereDate('so.scheduled_date', '<=', $v));
-                $request->whenFilled('search', function ($v) use ($query) {
-                    $like = '%'.trim((string) $v).'%';
-                    $query->where(fn ($q) => $q->where('so.number', 'like', $like)
-                        ->orWhere('it.code', 'like', $like)
-                        ->orWhereLoose('it.description', (string) $v));
-                });
+                foreach (\App\Support\LooseSearch::words($request->string('search')->value()) as $w) {
+                    $query->where(fn ($q) => $q->where('so.number', 'like', "%{$w}%")
+                        ->orWhere('it.code', 'like', "%{$w}%")
+                        ->orWhereLoose('it.description', $w)->orWhereIn('it.id', \App\Models\ItemAlias::itemIds($w)));
+                }
                 if ($canReview && $request->boolean('only_diff')) {
                     $query->whereRaw('abs(stock_opname_items.difference) > 0.001');
                 }
@@ -653,7 +658,7 @@ class ExportController extends Controller
             'lend' => (function () use ($request) {
                 $query = LendTransaction::query()->with('item:id,code');
                 $request->whenFilled('status', fn ($v) => $query->where('status', strtoupper((string) $v)));
-                if ($s = $request->string('search')->trim()->value()) {
+                foreach (\App\Support\LooseSearch::words($request->string('search')->value()) as $s) {
                     $query->where(fn ($q) => $q->where('number', 'like', "%{$s}%")->orWhere('borrower_name', 'like', "%{$s}%")->orWhereLoose('description_raw', $s)
                         ->orWhere('requester_name', 'like', "%{$s}%")->orWhere('out_doc_no', 'like', "%{$s}%")->orWhere('return_doc_no', 'like', "%{$s}%")
                         ->orWhere('return_refs', 'like', "%{$s}%")->orWhere('condition_out', 'like', "%{$s}%"));
@@ -672,7 +677,7 @@ class ExportController extends Controller
             'borrow' => (function () use ($request) {
                 $query = BorrowTransaction::query()->with('item:id,code', 'lenderVendor:id,name');
                 $request->whenFilled('status', fn ($v) => $query->where('status', strtoupper((string) $v)));
-                if ($s = $request->string('search')->trim()->value()) {
+                foreach (\App\Support\LooseSearch::words($request->string('search')->value()) as $s) {
                     $query->where(fn ($q) => $q->where('number', 'like', "%{$s}%")->orWhere('lender_name', 'like', "%{$s}%")
                         ->orWhere('description_raw', 'like', "%{$s}%")->orWhere('in_doc_no', 'like', "%{$s}%")->orWhere('out_doc_no', 'like', "%{$s}%")
                         ->orWhere('condition_note', 'like', "%{$s}%"));
@@ -691,7 +696,7 @@ class ExportController extends Controller
             'stpp' => (function () use ($request) {
                 $query = StppTransaction::query()->with('item:id,code');
                 $request->whenFilled('status', fn ($v) => $query->where('status', strtoupper((string) $v)));
-                if ($s = $request->string('search')->trim()->value()) {
+                foreach (\App\Support\LooseSearch::words($request->string('search')->value()) as $s) {
                     $query->where(fn ($q) => $q->where('number', 'like', "%{$s}%")->orWhere('serial_no_raw', 'like', "%{$s}%")
                         ->orWhere('description_raw', 'like', "%{$s}%")->orWhere('holder_name_raw', 'like', "%{$s}%")
                         ->orWhere('placement_raw', 'like', "%{$s}%")->orWhere('out_npbg_no', 'like', "%{$s}%")
@@ -711,7 +716,7 @@ class ExportController extends Controller
                 $query = TyreChange::query()->with('asset:id,code,name');
                 $request->whenFilled('status', fn ($v) => $query->where('status', strtoupper(str_replace(' ', '_', (string) $v))));
                 $request->whenFilled('asset_id', fn ($v) => $query->where('asset_id', $v));
-                if ($s = $request->string('search')->trim()->value()) {
+                foreach (\App\Support\LooseSearch::words($request->string('search')->value()) as $s) {
                     $query->where(fn ($q) => $q->where('nopol_raw', 'like', "%{$s}%")
                         ->orWhereLoose('new_tyre_desc', $s)->orWhere('new_serial_raw', 'like', "%{$s}%")
                         ->orWhere('old_serial_raw', 'like', "%{$s}%")->orWhere('out_npbg_no', 'like', "%{$s}%")
@@ -735,7 +740,7 @@ class ExportController extends Controller
                     ->leftJoin('workshops as w', 'w.id', '=', 's.workshop_id')
                     ->select('s.*', 'o.number', 'o.report_date', 'o.nopol_raw as order_nopol', 'w.name as workshop_name');
                 $request->whenFilled('status', fn ($v) => $query->where('s.status', strtoupper(str_replace('-', '_', (string) $v))));
-                if ($q = $request->string('search')->trim()->value()) {
+                foreach (\App\Support\LooseSearch::words($request->string('search')->value()) as $q) {
                     $query->where(fn ($w) => $w->where('o.number', 'like', "%{$q}%")->orWhere('s.nopol_raw', 'like', "%{$q}%")
                         ->orWhere('o.nopol_raw', 'like', "%{$q}%")->orWhere('s.problem_detail', 'like', "%{$q}%")
                         ->orWhere('s.workshop_raw', 'like', "%{$q}%")->orWhere('s.npbg_no', 'like', "%{$q}%")
@@ -761,7 +766,7 @@ class ExportController extends Controller
                     ->where('o.kind', $kind)
                     ->select('s.*', 'o.number', 'o.date', 'o.location', 'o.product_name as order_product', 'v.name as vendor_name');
                 $request->whenFilled('status', fn ($v) => $query->where('s.status', strtoupper(str_replace('-', '_', (string) $v))));
-                if ($q = $request->string('search')->trim()->value()) {
+                foreach (\App\Support\LooseSearch::words($request->string('search')->value()) as $q) {
                     $query->where(fn ($w) => $w->where('o.number', 'like', "%{$q}%")
                         ->orWhere('s.product_name', 'like', "%{$q}%")->orWhere('o.product_name', 'like', "%{$q}%")
                         ->orWhere('s.serial_no_raw', 'like', "%{$q}%")->orWhere('s.process', 'like', "%{$q}%")
@@ -786,7 +791,7 @@ class ExportController extends Controller
                     ->join('used_returns', 'used_returns.id', '=', 'used_return_items.used_return_id')
                     ->select('used_return_items.*', 'used_returns.number as ur_number', 'used_returns.status as ur_status', 'used_returns.return_date as ur_return_date')
                     ->with(['item:id,code,description', 'unit:id,code']);
-                if ($s = $request->string('search')->trim()->value()) {
+                foreach (\App\Support\LooseSearch::words($request->string('search')->value()) as $s) {
                     $query->where(fn ($q) => $q->where('used_returns.number', 'like', "%{$s}%")
                         ->orWhereHas('item', fn ($q2) => $q2->where('code', 'like', "%{$s}%")->orWhereLoose('description', $s))
                         ->orWhereLoose('used_return_items.description_raw', $s));

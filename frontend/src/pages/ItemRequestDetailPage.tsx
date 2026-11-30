@@ -1,16 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ProxyPickup } from '@/components/itemRequests/ProxyPickup'
 import { Link, useLocation, useParams } from 'react-router-dom'
-import { AlertTriangle, Ban, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, Loader2, Copy, Lock, MessageSquare, PackageCheck, Plus, Search, Undo2 } from 'lucide-react'
+import { AlertTriangle, Ban, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, Loader2, Copy, Lock, MessageSquare, PackageCheck, Plus, Search, Truck, Undo2 } from 'lucide-react'
 import { toast, invalidTo } from '@/lib/notify'
 import { useAuth } from '@/auth/AuthContext'
 import { apiErrorMessage } from '@/lib/api'
 import {
-  STAGE_INFO, trackUrl, useCancelItemRequest, useRequestProxy, useShareBase, useMatchLine, useCloseRemaining, useFulfill, useFulfillmentFile, useHandoverFile, useItemRequest,
+  STAGE_INFO, isSale, trackUrl, type RequestOrigin, useCancelItemRequest, useRequestProxy, useShareBase, useMatchLine, useCloseRemaining, useFulfill, useFulfillmentFile, useHandoverFile, useItemRequest,
   useProcessItemRequest, useSetUrgency,
   type Fulfillment, type ItemRequestDetail, type ItemRequestLine, type LineStatus, type StockRecommendation,
 } from '@/features/itemRequests/api'
+import { OriginBadge } from '@/components/itemRequests/OriginBadge'
 import { ApprovalActions, HandoverQty, type HandoverDraft } from '@/components/itemRequests/ApprovalActions'
+import { DELIVERY_METHOD } from '@/components/sales/DeliveryMethod'
 import { StepsBar } from '@/components/itemRequests/RequestTimeline'
 import { useUnits, type ItemLookupResult } from '@/features/inventory/api'
 import { UomEquivalent } from '@/components/UomEquivalent'
@@ -30,6 +32,7 @@ import { cn, copyText } from '@/lib/utils'
 import { BYPASS_TEXT, isAutoApproval } from '@/lib/approval'
 import { confirmDialog } from '@/components/ui/confirm'
 import { openImage } from '@/components/ui/lightbox'
+import { purchaseStage } from '@/lib/purchaseStage'
 import { DetailFallback } from '@/components/DetailFallback'
 import { LineImagesCell, RequestImages } from '@/components/itemRequests/RequestImages'
 import { QtyProgress } from '@/components/QtyProgress'
@@ -112,7 +115,9 @@ const savedItem = (l: ItemRequestLine): StockRecommendation | null => (l.item_id
 } : null)
 
 /** One requested item to verify: which Master Produk item(s) and how many — stock decides NPBG / PPB later. */
-function OpenLine({ line, requestId, choice, onChange, onPatch, onPick, saving }: {
+function OpenLine({ line, requestId, origin, choice, onChange, onPatch, onPick, saving }: {
+  /** asked by this document: its item and unit are not swapped */
+  origin?: RequestOrigin | null
   line: ItemRequestLine; requestId: number; choice: Choice; onChange: (c: Choice) => void
   /** change from the latest choice (several updates in one render never overwrite each other) */
   onPatch: (f: (c: Choice) => Choice) => void
@@ -122,10 +127,17 @@ function OpenLine({ line, requestId, choice, onChange, onPatch, onPick, saving }
 }) {
   const { hasPermission } = useAuth()
   const saved = savedItem(line)
-  const [extra, setExtra] = useState<StockRecommendation | null>(saved && !line.recommendations.some((r) => r.id === saved.id) ? saved : null)
+  // items found by search / added to the master: kept in the list (several), beside the recommendations
+  const [extras, setExtras] = useState<StockRecommendation[]>(saved && !line.recommendations.some((r) => r.id === saved.id) ? [saved] : [])
+  const addExtra = (r: StockRecommendation) => setExtras((xs) => (xs.some((x) => x.id === r.id) ? xs : [r, ...xs]))
   const [searching, setSearching] = useState(false)
   const [adding, setAdding] = useState(false)
-  const options = extra && !line.recommendations.some((r) => r.id === extra.id) ? [...line.recommendations, extra] : line.recommendations
+  const fixed = !!origin && !!saved
+  // the items ticked first (a searched one too), then the recommendations: what is picked is always in view
+  const pool = [...choice.items, ...extras, ...line.recommendations].filter((r, i, all) => all.findIndex((x) => x.id === r.id) === i)
+    .map((r) => line.recommendations.find((x) => x.id === r.id) ?? extras.find((x) => x.id === r.id) ?? r)
+  const options = fixed ? [line.recommendations.find((r) => r.id === saved!.id) ?? saved!]
+    : [...pool.filter((r) => choice.items.some((i) => i.id === r.id)), ...pool.filter((r) => !choice.items.some((i) => i.id === r.id))]
   const needed = Number(line.qty)
   // the requester's unit; picking an item does not lose it
   const askedUnit = choice.unit ?? line.requested_unit ?? line.satuan ?? ''
@@ -140,7 +152,7 @@ function OpenLine({ line, requestId, choice, onChange, onPatch, onPick, saving }
   }
   const fromLookup = (it: ItemLookupResult) => {
     const r: StockRecommendation = { id: it.id, code: it.code, description: it.description, unit: it.unit, available: it.available, stock_known: it.stock_known, score: 0 }
-    setExtra(r)
+    addExtra(r)
     setSearching(false)
     if (!choice.items.some((i) => i.id === r.id)) toggleItem(r)
   }
@@ -162,6 +174,12 @@ function OpenLine({ line, requestId, choice, onChange, onPatch, onPick, saving }
 
   const sum = split(choice)
   const diff = round2(sum.total - needed)
+  // what the requester asked, in the warehouse's stock unit of each item picked: 1 SET -> 12 PCS
+  const stockRows = choice.items.map((i) => options.find((r) => r.id === i.id) ?? i).map((r) => {
+    const asked = choice.items.length > 1 ? qtyOf(choice.qtys[r.id]) : needed
+    const ratio = !r.unit || r.unit === askedUnit ? 1 : r.unit_ratio
+    return { id: r.id, code: r.code, unit: r.unit ?? askedUnit, qty: ratio ? round2(asked * ratio) : null }
+  })
 
   return (
     <Card className="space-y-4 rounded-lg p-4 sm:p-5">
@@ -170,11 +188,23 @@ function OpenLine({ line, requestId, choice, onChange, onPatch, onPick, saving }
           <div className="min-w-0 break-words text-base font-semibold">{line.deskripsi_peminta ?? line.deskripsi_barang}</div>
           <RequestImages requestId={requestId} lineId={line.id} slots={line.images} size="size-12" className="shrink-0 gap-1" />
         </div>
-        <div className="flex shrink-0 items-center gap-1.5 font-semibold tabular-nums">{fmtQty(line.qty)}
-          <Select className="h-8 w-24 font-normal" aria-label={`Requested unit ${line.deskripsi_peminta ?? line.deskripsi_barang}`} value={askedUnit} onChange={(e) => onChange({ ...choice, unit: e.target.value })}>
+        {/* left: what the requester asked (qty + their unit); right: the same in the stock unit of the warehouse item */}
+        <div className="flex shrink-0 items-center gap-1.5 tabular-nums">
+          <span className="font-semibold">{fmtQty(line.qty)}</span>
+          <Select className="h-8 w-20 font-normal" aria-label={`Requested unit ${line.deskripsi_peminta ?? line.deskripsi_barang}`} value={askedUnit} disabled={fixed} onChange={(e) => onChange({ ...choice, unit: e.target.value })}>
             {!askedUnit && <option value="">Unit…</option>}
             {unitCodes.map((c) => <option key={c} value={c}>{c}</option>)}
           </Select>
+          <span aria-hidden className="text-muted-foreground">→</span>
+          <span className="flex h-8 min-w-[4.5rem] items-center justify-end gap-2 rounded-md border bg-muted/40 px-2 text-sm" title="In the stock unit of the warehouse item">
+            {stockRows.length === 0 ? <span className="text-muted-foreground">—</span>
+              // several items in one stock unit: their total
+              : stockRows.length > 1 && stockRows.every((r) => r.qty != null && r.unit === stockRows[0].unit)
+                ? <span className="font-semibold text-primary" title={stockRows.map((r) => `${r.code}: ${fmtQty(r.qty!)} ${r.unit}`).join(', ')}>{fmtQty(round2(stockRows.reduce((n, r) => n + r.qty!, 0)))} {stockRows[0].unit}</span>
+              : stockRows.map((r) => r.qty != null
+                ? <span key={r.id} className="font-semibold text-primary" title={r.code}>{fmtQty(r.qty)} {r.unit}</span>
+                : <span key={r.id} className="text-amber-700" title={`${r.code}: no ${askedUnit} ratio in UOM`}>? {r.unit}</span>)}
+          </span>
         </div>
       </div>
       {line.note && <p className="-mt-3 text-sm text-muted-foreground">{line.note}</p>}
@@ -197,7 +227,7 @@ function OpenLine({ line, requestId, choice, onChange, onPatch, onPick, saving }
             return (
               <div key={r.id} className={cn('flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3 py-2.5 text-sm', isSelected ? 'bg-primary/5' : 'hover:bg-muted/50')}>
                 <label className="flex min-w-0 flex-1 basis-60 cursor-pointer items-center gap-3">
-                  <input type="checkbox" className="size-4 shrink-0 accent-primary" checked={isSelected} onChange={() => toggleItem(r)} />
+                  <input type="checkbox" className="size-4 shrink-0 accent-primary" checked={isSelected} disabled={fixed && isSelected} onChange={() => toggleItem(r)} />
                   <span className="w-5 shrink-0 text-right text-xs tabular-nums text-muted-foreground">{i + 1}</span>
                   <span className="min-w-0 flex-1 break-words">{r.description}<span className="ml-1.5 text-[13px] text-muted-foreground">{r.code}</span></span>
                   <span className="shrink-0 text-right text-xs">
@@ -240,7 +270,9 @@ function OpenLine({ line, requestId, choice, onChange, onPatch, onPick, saving }
           })}
         </div>
         {options.length > 5 && <p className="bg-muted/30 px-3 py-1 text-center text-xs text-muted-foreground">{options.length} recommendations, scroll to see more</p>}
-        {searching ? (
+        {fixed ? (
+          <p className="flex items-center gap-2 px-3 py-2.5 text-xs text-muted-foreground"><Lock className="size-3.5" /> The item follows {origin!.label} {origin!.number}. Wrong item? Correct it there.</p>
+        ) : searching ? (
           <div className="p-2"><ItemPicker onPick={fromLookup} /></div>
         ) : (
           <div className="flex flex-wrap px-3 py-2">
@@ -259,7 +291,7 @@ function OpenLine({ line, requestId, choice, onChange, onPatch, onPick, saving }
       <ItemFormModal open={adding} onClose={() => setAdding(false)} initial={{ description: (line.deskripsi_peminta ?? line.deskripsi_barang).toUpperCase() }}
         onCreated={(it) => {
           const r: StockRecommendation = { id: it.id, code: it.code, description: it.description, unit: it.unit?.code ?? null, available: 0, stock_known: true, score: 0 }
-          setExtra(r)
+          addExtra(r)
           if (!choice.items.some((i) => i.id === r.id)) toggleItem(r)
         }} />
 
@@ -336,14 +368,19 @@ function NpbgCell({ line, status }: { line: ItemRequestLine; status: string }) {
   return <span className="font-semibold text-emerald-700" title={tip}>{fmtQty(line.npbg.qty)}</span>
 }
 
-/** PPB column: only the quantity to be bought (its Draft / PPB / PO and stage in the tooltip). */
+/** PPB column: the quantity to be bought and whether it is ordered yet (its Draft / PPB / PO in the tooltip). */
 function PpbCell({ line, status }: { line: ItemRequestLine; status: string }) {
   const est = estimate(line, status)
   if (est) return <span className="text-muted-foreground" title="Estimated from current stock, set by the system after approval">{fmtQty(est.ppb)}</span>
   const p = line.ppb
   if (!p) return <span className="text-muted-foreground">0</span>
-  const tip = [p.po_number ?? p.no_ppb ?? `Draft ${p.draft_number}`, p.stage].join(' · ')
-  return <span className={cn('font-semibold', p.stage.startsWith('Received') ? 'text-emerald-700' : 'text-indigo-700')} title={tip}>{fmtQty(p.qty)}</span>
+  const s = purchaseStage(p.stage)
+  return (
+    <span className={cn('block', s.tone)} title={p.po_number ?? p.no_ppb ?? `Draft ${p.draft_number}`}>
+      <span className="font-semibold">{fmtQty(p.qty)}</span>
+      <span className="block text-[11px] font-medium leading-tight">{s.label}</span>
+    </span>
+  )
 }
 
 /** The warehouse item (or the requester's words), with what was asked when it differs. */
@@ -445,7 +482,7 @@ function ItemsTable({ req, selectedLineId, onSelectLine }: { req: ItemRequestDet
             <div className="flex items-start justify-between gap-3"><LineName line={l} requestId={req.id} nested={nested} /><DecisionCell line={l} /></div>
             <dl className="grid gap-1 text-center text-xs" style={{ gridTemplateColumns: `repeat(${1 + (decided ? 1 : 0) + (handing ? 2 : 0) + 1}, minmax(0, 1fr))` }}>
               {([['Requested', requestedCell(l)], ...(decided ? [['Approved', approvedCell(l)]] : []),
-                ...(handing ? [['Requested/Handed Over', l.approved_qty != null && l.decision !== 'TOLAK' ? <QtyProgress total={Number(l.approved_qty)} done={l.fulfilled_qty} className="mx-auto w-fit" /> : ''], ['Balance', l.approved_qty != null ? <span>{fmtQty(left(l))}</span> : '']] : []),
+                ...(handing ? [[isSale(req) ? 'Requested/Shipped' : 'Requested/Handed Over', l.approved_qty != null && l.decision !== 'TOLAK' ? <QtyProgress total={Number(l.approved_qty)} done={l.fulfilled_qty} className="mx-auto w-fit" /> : ''], ['Balance', l.approved_qty != null ? <span>{fmtQty(left(l))}</span> : '']] : []),
                 ['Stock', <span className={stockTone(l)}>{stockOf(l)}</span>]] as [string, React.ReactNode][]).map(([k, v]) => (
                 <div key={k} className="rounded bg-muted/40 px-1 py-1.5">
                   <dt className="text-muted-foreground">{k}</dt>
@@ -508,7 +545,7 @@ function ItemsTable({ req, selectedLineId, onSelectLine }: { req: ItemRequestDet
               {decided && <>
                 <th className="px-3 py-2.5 text-right font-medium">Approved</th>
                 {handing && <>
-                  <th className="px-3 py-2.5 font-medium" title="Per item: approved / handed over quantity, e.g. 10/5 = 5 of 10 handed over">Requested/Handed Over</th>
+                  <th className="px-3 py-2.5 font-medium" title="Per item: approved / given quantity, e.g. 10/5 = 5 of 10 given">{isSale(req) ? 'Requested/Shipped' : 'Requested/Handed Over'}</th>
                   <th className="px-3 py-2.5 text-right font-medium">Balance</th>
                 </>}
               </>}
@@ -643,7 +680,7 @@ function FulfillPanel({ req, panelRef }: { req: ItemRequestDetail; panelRef: Rea
           {err && <p className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">{err}</p>}
           <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
             <span className="text-sm text-muted-foreground">
-              {req.can_fulfill ? `${giving} items handed over${shortage ? ` · ${shortage} shortage to Draft Purchase Request` : ''} · stock is reduced right away` : 'There is still a remaining need.'}
+              {req.can_fulfill ? `${giving} items ${isSale(req) ? 'to ship' : 'handed over'}${shortage ? ` · ${shortage} shortage to Draft Purchase Request` : ''} · stock is reduced right away` : 'There is still a remaining need.'}
             </span>
             <div className="flex flex-wrap gap-2">
               {req.can_close && !closing && <Button variant="outline" onClick={() => setClosing(true)}><Lock className="size-4" /> Close the rest</Button>}
@@ -659,23 +696,39 @@ function FulfillPanel({ req, panelRef }: { req: ItemRequestDetail; panelRef: Rea
 }
 
 /** Every giving of goods: NPBG #1, #2 …, how much, and its serah terima proof. */
+/** A Sales Order's goods: how they reach the customer, set on the order (the handover goes by it). */
+function SaleDelivery({ d }: { d: NonNullable<ItemRequestDetail['sale_delivery']> }) {
+  const m = d.method ? DELIVERY_METHOD[d.method as keyof typeof DELIVERY_METHOD] : null
+  const Icon = m?.Icon
+  return (
+    <div className="mx-4 mt-3 flex items-start gap-3 rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-sm text-sky-900 dark:border-sky-900 dark:bg-sky-950/40 dark:text-sky-200">
+      {Icon && <Icon className="mt-0.5 size-5 shrink-0" />}
+      <div className="min-w-0">
+        <div className="font-semibold">{m ? m.label : 'Delivery method not set on the Sales Order'}{d.note ? ` · ${d.note}` : ''}</div>
+        <div className="text-xs">Sales Order <Link to={`/sales-orders/${d.so_id}`} className="underline">{d.number}</Link>{d.customer ? ` · ${d.customer}` : ''}{d.method !== 'PICKUP' && d.address ? ` · ${d.address}` : ''}</div>
+      </div>
+    </div>
+  )
+}
+
 function Fulfillments({ req, draft, onDraft }: { req: ItemRequestDetail; draft: HandoverDraft; onDraft: (d: HandoverDraft) => void }) {
   const list = req.fulfillments ?? []
   if (list.length === 0) return null
   return (
-    <Panel title={`Delivery Order & handover (${list.length})`}>
+    <Panel title={`Delivery Order & ${isSale(req) ? 'shipment' : 'handover'} (${list.length})`}>
+      {req.sale_delivery && <SaleDelivery d={req.sale_delivery} />}
       <ul className="divide-y">
         {list.map((f) => req.can_handover && f.status !== 'DISERAHKAN' ? (
           // Gudang fixes here how much is handed over; the serah terima then only takes the photo and signature
           <li key={f.id} className="space-y-2 py-3">
             <div className="flex flex-wrap items-center justify-between gap-2 px-4 text-sm">
               <span><span className="font-semibold">#{f.seq}</span> <span className="">{f.no_npbg}</span></span>
-              <span className="rounded bg-violet-50 px-1.5 py-0.5 text-xs font-medium text-violet-800">Set the quantity, then hand over</span>
+              <span className="rounded bg-violet-50 px-1.5 py-0.5 text-xs font-medium text-violet-800">{isSale(req) ? 'Prepare, then ship' : 'Set the quantity, then hand over'}</span>
             </div>
             <HandoverQty f={f} value={draft} onChange={onDraft} stock={Object.fromEntries(req.lines.map((l) => [l.id, l.on_hand ?? l.available]))}
               images={{ requestId: req.id, byLine: Object.fromEntries(req.lines.map((l) => [l.id, l.images ?? []])) }} />
           </li>
-        ) : <FulfillmentRow key={f.id} reqId={req.id} f={f} />)}
+        ) : <FulfillmentRow key={f.id} reqId={req.id} f={f} sale={isSale(req)} />)}
       </ul>
     </Panel>
   )
@@ -687,7 +740,7 @@ const FULFIL_TONE: Record<Fulfillment['status'], [string, string]> = {
   DISERAHKAN: ['bg-emerald-50 text-emerald-800', 'Handed over'],
 }
 
-function FulfillmentRow({ reqId, f }: { reqId: number; f: Fulfillment }) {
+function FulfillmentRow({ reqId, f, sale }: { reqId: number; f: Fulfillment; sale: boolean }) {
   const photo = useFulfillmentFile(reqId, f.id, 'handover', f.photo)
   const sign = useFulfillmentFile(reqId, f.id, 'signature', f.signature)
   const npbgId = f.lines.find((l) => l.npbg_id)?.npbg_id
@@ -699,7 +752,7 @@ function FulfillmentRow({ reqId, f }: { reqId: number; f: Fulfillment }) {
           {npbgId ? <Link to={`/npbg/${npbgId}`} className=" text-primary hover:underline">{f.no_npbg}</Link> : <span className="">{f.no_npbg}</span>}
           {f.seq > 1 && <span className="text-xs text-muted-foreground">Next Delivery Order</span>}
         </div>
-        <span className={cn('rounded px-1.5 py-0.5 text-xs font-medium', FULFIL_TONE[f.status][0])}>{FULFIL_TONE[f.status][1]}</span>
+        <span className={cn('rounded px-1.5 py-0.5 text-xs font-medium', FULFIL_TONE[f.status][0])}>{sale ? (f.status === 'DISERAHKAN' ? 'Shipped' : 'Ready to ship') : FULFIL_TONE[f.status][1]}</span>
       </div>
       <ul className="space-y-1">
         {f.lines.map((l) => (
@@ -713,7 +766,7 @@ function FulfillmentRow({ reqId, f }: { reqId: number; f: Fulfillment }) {
       </ul>
       <div className="text-xs text-muted-foreground">
         Prepared {fmtDateTime(f.prepared_at)}{f.prepared_by ? ` · ${f.prepared_by}` : ''}
-        {f.handed_at && <> · handed over {fmtDateTime(f.handed_at)}{f.handed_by ? ` · ${f.handed_by}` : ''} · received {f.received_by ?? '-'}</>}
+        {f.handed_at && <> · {sale ? 'shipped' : 'handed over'} {fmtDateTime(f.handed_at)}{f.handed_by ? ` · ${f.handed_by}` : ''} · {sale ? 'taken by' : 'received'} {f.received_by ?? '-'}</>}
       </div>
       {f.note && <div className="text-xs">{f.note}</div>}
       {f.status === 'DISERAHKAN' && (f.photo || f.signature) && (
@@ -852,7 +905,8 @@ export function ItemRequestDetailPage() {
       return [l.id, { items, qtys: distribute(items, Number(l.qty)), serials: l.item_id && l.serials?.length ? { [l.item_id]: l.serials } : {} }]
     })))
   }, [open])
-  useEffect(() => { if (req) setPelanggan((p) => p || req.divisi || req.requester_name || '') }, [req])
+  useEffect(() => { if (req) setPelanggan((p) => p || req.npbg_pelanggan || req.divisi || req.requester_name || '') }, [req])
+  useEffect(() => { if (req?.npbg_tipe) setTipe(req.npbg_tipe) }, [req?.npbg_tipe])
   // opened from the Approval page's "Siapkan barang"
   const wantsPrepare = location.hash === '#siapkan' && (!!req?.can_fulfill || !!req?.can_handover)
   useEffect(() => {
@@ -931,17 +985,18 @@ export function ItemRequestDetailPage() {
         the activity); the right card is "your part" — what this user does now. On a phone the card comes
         right after the title, so the action is never far.
       */}
-      <div className="mt-3 grid gap-5 lg:grid-cols-[minmax(0,1fr)_20rem]">
+      <div className="mt-3 grid gap-5 lg:grid-cols-[minmax(0,1fr)_20rem] lg:grid-rows-[auto_1fr]">
         <header className="flex gap-3 border-b-2 border-primary/70 pb-4 sm:gap-4">
           <div className="min-w-0 flex-1 space-y-1">
             <h1 className="break-words text-xl font-semibold leading-tight tracking-tight sm:text-2xl">
               {title.slice(0, 3).join(', ')}{title.length > 3 && <span className="text-muted-foreground"> +{title.length - 3} others</span>}
             </h1>
             <div className="text-sm text-muted-foreground">
-              {[req.requester_name, req.divisi].filter(Boolean).join(' · ')} · {fmtDateTime(req.created_at)}
+              {(isSale(req) ? [`Customer ${req.origin?.customer ?? '-'}`, `Sales ${req.requester_name ?? '-'}`] : [req.requester_name, req.divisi]).filter(Boolean).join(' · ')} · {fmtDateTime(req.created_at)}
             </div>
             <div className="flex flex-wrap items-center gap-2 pt-1">
               <span className=" text-sm font-semibold">{req.number}</span>
+              <OriginBadge origin={req.origin} withNumber />
               <RequestStatusBadge status={req.status} label={req.status_label} />
               {req.urgency === 'URGENT' && <span className="inline-flex items-center gap-1 rounded-md bg-red-50 px-2 py-0.5 text-xs font-semibold text-red-700 ring-1 ring-inset ring-red-200"><AlertTriangle className="size-3.5" />Urgent</span>}
               <span className="text-xs text-muted-foreground">{req.form_label}{req.form_detail_label && req.form_detail ? ` · ${req.form_detail_label}: ${req.form_detail}` : ''}</span>
@@ -987,7 +1042,7 @@ export function ItemRequestDetailPage() {
                 ) : myTurn ? (
                   <div className="space-y-3">
                     <div>
-                      <div className="text-sm font-medium">{req.can_handover ? 'Prepare & hand over items' : req.can_fulfill ? 'Prepare items from stock' : req.approve_as === 'DIREKTUR' && req.status === 'APPROVAL_MANAGER' ? 'Waiting for Manager — you can approve directly as Director' : `Waiting for your approval (${info.who})`}</div>
+                      <div className="text-sm font-medium">{req.can_handover ? (isSale(req) ? 'Prepare & ship to the customer' : 'Prepare & hand over items') : req.can_fulfill ? 'Prepare items from stock' : req.approve_as === 'DIREKTUR' && req.status === 'APPROVAL_MANAGER' ? 'Waiting for Manager — you can approve directly as Director' : `Waiting for your approval (${info.who})`}</div>
                     </div>
                     <div className="[&_button]:w-full [&>div]:flex-col [&>div]:items-stretch">
                       <ApprovalActions req={req} handover={draft} onPrepare={() => prepareRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })} />
@@ -997,7 +1052,7 @@ export function ItemRequestDetailPage() {
                   <div className="flex gap-3 rounded-lg bg-muted/50 p-3 text-sm">
                     <CheckCircle2 className={cn('mt-0.5 size-4 shrink-0', req.status === 'SELESAI' ? 'text-emerald-600' : 'text-muted-foreground')} />
                     <div>
-                      <div className="font-medium">{req.status === 'SELESAI' ? 'Done — items received' : 'Nothing for you to do'}</div>
+                      <div className="font-medium">{req.status === 'SELESAI' ? (isSale(req) ? 'Done — shipped to the customer' : 'Done — items received') : 'Nothing for you to do'}</div>
                       <p className="text-xs text-muted-foreground">{info ? `Now: ${info.who ? `${info.who} — ` : ''}${req.status_label}` : req.status_label}</p>
                     </div>
                   </div>
@@ -1038,6 +1093,16 @@ export function ItemRequestDetailPage() {
 
         {/* ---- the request (left) */}
         <main className="min-w-0 space-y-5 lg:col-start-1 lg:row-start-2">
+          {isSale(req) && req.origin && (
+            <section className="rounded-lg border border-orange-200 bg-orange-50/60 px-4 py-3 text-sm dark:border-orange-900 dark:bg-orange-950/20" aria-label="Shipment">
+              <div className="flex items-center gap-2 font-medium"><Truck className="size-4 text-orange-700" /> Shipment for <Link to={`/sales-orders/${req.origin.id}`} className="text-primary hover:underline">{req.origin.number}</Link></div>
+              <dl className="mt-2 grid gap-x-4 gap-y-1.5 sm:grid-cols-2">
+                {([['Customer', req.origin.customer], ['Customer PO no.', req.origin.customer_po], ['Delivery address', req.origin.address], ['Delivery date', req.origin.delivery_date ? fmtDate(req.origin.delivery_date) : null]] as const).map(([k, v]) => (
+                  <div key={k}><dt className="text-xs text-muted-foreground">{k}</dt><dd>{v || '-'}</dd></div>
+                ))}
+              </dl>
+            </section>
+          )}
           {sentBack && (
             <div className="flex gap-3 rounded-lg border border-orange-300 bg-orange-50 p-4 text-sm">
               <Undo2 className="mt-0.5 size-4 shrink-0 text-orange-700" />
@@ -1049,7 +1114,7 @@ export function ItemRequestDetailPage() {
           )}
 
           {req.note && (
-            <div className="whitespace-pre-wrap rounded-lg bg-muted/40 px-4 py-3 text-sm"><span className="mb-0.5 block text-xs text-muted-foreground">Requester notes</span>{req.note}</div>
+            <div className="whitespace-pre-wrap rounded-lg bg-muted/40 px-4 py-3 text-sm"><span className="mb-0.5 block text-xs text-muted-foreground">{req.origin ? 'Made for' : 'Requester notes'}</span>{req.note}</div>
           )}
           {req.verify_note && (
             <div className="whitespace-pre-wrap rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-950"><span className="mb-0.5 block text-xs text-blue-700">Warehouse admin notes</span>{req.verify_note}</div>
@@ -1081,7 +1146,7 @@ export function ItemRequestDetailPage() {
                 </div>
               </div>
               {selected && choices[selected.id] ? (
-                <OpenLine key={selected.id} line={selected} requestId={req.id} choice={choices[selected.id]}
+                <OpenLine key={selected.id} line={selected} requestId={req.id} origin={req.origin} choice={choices[selected.id]}
                   onChange={(c) => setChoices((x) => ({ ...x, [selected.id]: c }))}
                   onPatch={(f) => setChoices((x) => (x[selected.id] ? { ...x, [selected.id]: f(x[selected.id]) } : x))}
                   saving={match.isPending && match.variables?.lineId === selected.id}
@@ -1112,10 +1177,11 @@ function InfoList({ req }: { req: ItemRequestDetail }) {
     <>
       <div className="border-b px-4 py-3 text-[15px] font-medium">Information</div>
       <dl className="divide-y px-4 text-sm">
-        <Row label="Requester">{req.requester_name ?? '-'}</Row>
+        {isSale(req) && <Row label="Customer">{req.origin?.customer ?? '-'}</Row>}
+        <Row label={isSale(req) ? 'Sales' : 'Requester'}>{req.requester_name ?? '-'}</Row>
         {req.requester_contact && <Row label="Contact">{req.requester_contact}</Row>}
         <Row label="Division">{req.divisi || '-'}</Row>
-        <Row label="Sent via">{req.source === 'LINK' ? 'Form links' : 'Application'}</Row>
+        <Row label="Sent via">{req.origin ? req.source_label : req.source === 'LINK' ? 'Form links' : 'Application'}</Row>
         {req.requester_location && <Row label="Network"><span className={req.requester_location === 'Outside Office' ? 'text-amber-700' : ''}>{req.requester_location}</span></Row>}
         <Row label="Verified">{req.processed_at ? `${fmtDateTime(req.processed_at)}${req.processed_by_name ? ` · ${req.processed_by_name}` : ''}` : 'Not yet'}</Row>
       </dl>

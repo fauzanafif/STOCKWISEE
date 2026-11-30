@@ -18,8 +18,9 @@ class DocumentNumberService
     ];
 
     /**
-     * Short "{DOC}/{yy}/{roman}/{seq}" numbers as the tracking Excel files write
-     * them — MK/25/VII/001 (maintenance), MA/… (manufaktur & assembly), MJ/… (jasa).
+     * Short "{DOC}/{roman month}/{yy}/{seq}" numbers — MO/XI/26/001, MK/VII/25/001 (maintenance), MA/… (manufaktur &
+     * assembly), MJ/… (jasa). Since 2026-11-27 the month comes before the year (decided by the user); numbers made
+     * before keep theirs ({DOC}/{yy}/{roman}/{seq}), the sequence of the month goes on.
      */
     public function nextShort(string $docType, ?Carbon $date = null): string
     {
@@ -34,7 +35,31 @@ class DocumentNumberService
             ->where(['year' => (int) $date->format('y'), 'month' => (int) $date->format('n'), 'doc_type' => $docType, 'prefix' => '-'])
             ->value('last_sequence');
 
-        return sprintf('%s/%02d/%s/%03d', $docType, (int) $date->format('y'), self::ROMAN[(int) $date->format('n')], $last + 1);
+        return sprintf('%s/%s/%02d/%03d', $docType, self::ROMAN[(int) $date->format('n')], (int) $date->format('y'), $last + 1);
+    }
+
+    /**
+     * Where a PO's goods were asked: PR (a Purchase Request), IR (a PR made from an Item Request), MO (a PR made for
+     * a Manufacturing Order's shortage), MN (manual / non-PR). The source of the PO number, PO/PR/XI/26/001.
+     *
+     * @param  iterable<int|null>  $approvedPpbIds  the Purchase Requests of the PO's lines (null: a line without one)
+     */
+    public static function poSource(iterable $approvedPpbIds): string
+    {
+        $ids = collect($approvedPpbIds)->filter()->unique()->values();
+        if ($ids->isEmpty()) {
+            return 'MN';
+        }
+        $drafts = DB::table('ppb_draft_lines as l')->join('ppb_drafts as d', 'd.id', '=', 'l.ppb_draft_id')
+            ->whereIn('l.ppb_id', $ids)->get(['d.item_request_id', 'd.keterangan']);
+        if ($drafts->contains(fn ($d) => $d->item_request_id !== null)) {
+            return 'IR';
+        }
+        if ($drafts->contains(fn ($d) => str_starts_with((string) $d->keterangan, 'Kekurangan komponen MO/'))) {
+            return 'MO';
+        }
+
+        return 'PR';
     }
 
     public function next(string $docType, string $prefix, ?Carbon $date = null): string
@@ -68,9 +93,10 @@ class DocumentNumberService
             return 1;
         });
 
+        // "{DOC}/{source}/{roman month}/{yy}/{seq}": PO/PR/XI/26/001, RI/MANUAL/XI/26/001
         return sprintf(
-            '%s/%s/%02d/%s/%03d',
-            $docType, $prefix, $year, self::ROMAN[$month], $seq
+            '%s/%s/%s/%02d/%03d',
+            $docType, $prefix, self::ROMAN[$month], $year, $seq
         );
     }
 }

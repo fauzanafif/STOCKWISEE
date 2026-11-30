@@ -1,3 +1,4 @@
+import { matchesWords } from '@/lib/search'
 import { useMemo, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Boxes, CalendarDays, Check, ClipboardList, Search, Users, X } from 'lucide-react'
@@ -111,8 +112,7 @@ export function OpnameOrderPage() {
   const locations = useMemo(() => (opt?.locations ?? []).filter((l) => l.warehouse_id === f.warehouse_id), [opt, f.warehouse_id])
   const counters = useMemo(() => (opt?.users ?? []).filter((u) => u.counter), [opt])
   const shownCounters = useMemo(() => {
-    const q = who.trim().toLowerCase()
-    return counters.filter((u) => !q || u.name.toLowerCase().includes(q))
+    return counters.filter((u) => matchesWords(u.name, who))
   }, [counters, who])
   const team = f.team_ids ?? []
   const toggleTeam = (id: number) => set({ team_ids: team.includes(id) ? team.filter((x) => x !== id) : [...team, id] })

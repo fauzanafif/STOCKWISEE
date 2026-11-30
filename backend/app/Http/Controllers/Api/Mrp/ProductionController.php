@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api\Mrp;
 
 use App\Http\Controllers\Controller;
 use App\Models\MrpProduction;
+use App\Models\MrpProductionComponent;
 use App\Models\MrpProductionEntry;
 use App\Services\Mrp\MrpQty;
 use App\Services\Mrp\ProductionService;
@@ -33,11 +34,11 @@ class ProductionController extends Controller
         if ($request->boolean('not_in_accurate')) {
             $q->where('status', 'DONE')->whereNotNull('posting_batch')->whereNull('accurate_recorded_at');
         }
-        if ($s = $request->string('search')->trim()->value()) {
+        foreach (\App\Support\LooseSearch::words($request->string('search')->value()) as $s) {
             $q->where(fn ($w) => $w->where('number', 'like', "%{$s}%")->orWhere('product_code', 'like', "%{$s}%")
                 ->orWhere('product_name', 'like', "%{$s}%")->orWhere('bom_code', 'like', "%{$s}%"));
         }
-        $q->orderByRaw("CASE status WHEN 'TO_CLOSE' THEN 0 WHEN 'IN_PROGRESS' THEN 1 WHEN 'CONFIRMED' THEN 2 WHEN 'DRAFT' THEN 3 ELSE 4 END")
+        $q->orderByRaw("CASE status WHEN 'TO_CLOSE' THEN 0 WHEN 'IN_PROGRESS' THEN 1 WHEN 'WAITING' THEN 2 WHEN 'CONFIRMED' THEN 2 WHEN 'DRAFT' THEN 3 ELSE 4 END")
             ->orderByRaw("CASE priority WHEN 'URGENT' THEN 0 ELSE 1 END")->orderByDesc('id');
         $page = $q->paginate(min((int) $request->integer('per_page', 20), 100));
         $totals = $this->entryTotals(collect($page->items())->pluck('id')->all());
@@ -72,6 +73,11 @@ class ProductionController extends Controller
             'created_by_name' => $mo->creator?->name, 'created_at' => $iso($mo->created_at),
             'steps' => $steps, 'cancel_reason' => $mo->cancel_reason, 'accurate_refs' => $mo->accurate_refs,
             'components' => $this->service->availability($mo),
+            // leftover material back to the warehouse: the BoM's plan, as changed on the MO, and what came in
+            'leftovers' => $this->service->leftoverRows($mo),
+            'leftovers_ready' => \App\Models\MrpBom::leftoversReady(),
+            // the short components being bought: which Draft Purchase Request / Purchase Request / PO, and how far
+            'purchases' => $this->service->purchases($mo),
             'entries' => $entries->map(fn (MrpProductionEntry $e) => [
                 'id' => $e->id, 'kind' => $e->kind, 'item_id' => $e->item_id, 'item_code' => $e->item?->code, 'item_name' => $e->item?->description,
                 'qty' => MrpQty::num($e->qty), 'unit' => $e->unit, 'unit_ratio' => MrpQty::num($e->unit_ratio),
@@ -92,6 +98,7 @@ class ProductionController extends Controller
             // the warehouse door: the Item Requests the components were asked with, the Receipts the output came in with
             'gate' => ['requests' => app(\App\Services\WarehouseGate::class)->requests('MO', $mo->id),
                 'receipts' => app(\App\Services\WarehouseGate::class)->receipts('MO', $mo->id), 'posts_stock' => (bool) $mo->posting_batch],
+            'approval' => ProductionService::approvalInfo($mo, request()->user()),
             'transitions' => ProductionService::TRANSITIONS[$mo->status] ?? [],
         ]]);
     }
@@ -112,7 +119,49 @@ class ProductionController extends Controller
 
     public function confirm(Request $request, MrpProduction $production): JsonResponse
     {
-        return $this->show($this->service->confirm($production, $request->user()));
+        $data = $request->validate(['note' => ['nullable', 'string', 'max:500']]);
+
+        return $this->show($this->service->confirm($production, $request->user(), $data['note'] ?? null));
+    }
+
+    /** POST /mrp/productions/{id}/decide {action: APPROVE|RETURN, note} — the Manager, then the Direktur. */
+    public function decide(Request $request, MrpProduction $production): JsonResponse
+    {
+        $data = $request->validate(['action' => ['required', Rule::in(['APPROVE', 'RETURN'])], 'note' => ['nullable', 'string', 'max:500']]);
+
+        return $this->show($this->service->decide($production, $request->user(), $data['action'] === 'APPROVE', $data['note'] ?? null));
+    }
+
+    /** POST /mrp/productions/{id}/components {item_id, qty, note?} — a material added by hand (or its new total). */
+    public function addComponent(Request $request, MrpProduction $production): JsonResponse
+    {
+        $this->assertOwnDraft($request, $production);
+        $data = $request->validate(['item_id' => ['required', 'integer'], 'qty' => ['required'], 'note' => ['nullable', 'string', 'max:255']]);
+
+        return $this->show($this->service->addComponent($production, $request->user(), $data))->setStatusCode(201);
+    }
+
+    /** POST /mrp/productions/{id}/leftovers {item_id, qty, note?} — a leftover as it really is (changed, or added) */
+    public function setLeftover(Request $request, MrpProduction $production): JsonResponse
+    {
+        $data = $request->validate(['item_id' => ['required', 'integer'], 'qty' => ['required'], 'note' => ['nullable', 'string', 'max:255']]);
+
+        return $this->show($this->service->setLeftover($production, $request->user(), $data));
+    }
+
+    public function removeLeftover(Request $request, MrpProduction $production, \App\Models\MrpProductionLeftover $leftover): JsonResponse
+    {
+        abort_unless((int) $leftover->mrp_production_id === (int) $production->id, 404);
+
+        return $this->show($this->service->removeLeftover($production, $leftover, $request->user()));
+    }
+
+    public function removeComponent(Request $request, MrpProduction $production, MrpProductionComponent $component): JsonResponse
+    {
+        abort_unless((int) $component->mrp_production_id === (int) $production->id, 404);
+        $this->assertOwnDraft($request, $production);
+
+        return $this->show($this->service->removeComponent($production, $component, $request->user()));
     }
 
     public function start(Request $request, MrpProduction $production): JsonResponse
@@ -226,6 +275,15 @@ class ProductionController extends Controller
             'bom_id' => ['nullable', 'integer'],
             'item_id' => [$create ? 'required_without:bom_id' : 'prohibited', 'nullable', 'integer'],
             'planned_qty' => [$create ? 'required' : 'sometimes'],
+            // an MO without a BoM, and the materials typed in (the MO's total of each, Base UOM)
+            'without_bom' => [$create ? 'sometimes' : 'prohibited', 'boolean'],
+            'components' => [$create ? 'nullable' : 'prohibited', 'array', 'max:200'],
+            'components.*.item_id' => ['required', 'integer'],
+            'components.*.qty' => ['required'],
+            // the leftover material estimated for the MO (back to the warehouse); on top of the BoM's
+            'leftovers' => [$create ? 'nullable' : 'prohibited', 'array', 'max:200'],
+            'leftovers.*.item_id' => ['required', 'integer'],
+            'leftovers.*.qty' => ['required'],
             'planned_start' => ['nullable', 'date'],
             'planned_finish' => ['nullable', 'date'],
             'responsible_id' => ['nullable', 'integer', 'exists:users,id'],

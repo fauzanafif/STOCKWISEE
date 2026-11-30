@@ -55,9 +55,11 @@ class DuplicateGuardTest extends TestCase
     public function test_po_the_same_vendor_and_items_need_a_confirmation(): void
     {
         $this->actingAsRole('super_admin');
-        $po = ['vendor_id' => Vendor::factory()->create()->id, 'site_id' => Site::factory()->create()->id, 'date' => '2026-10-26',
-            'items' => [['description_raw' => 'Kabel NYM 3x2.5', 'qty' => 2, 'unit_price' => 1000]]];
-        $first = $this->postJson('/api/purchase-orders', $po)->assertSuccessful()->json('data.number');
+        $unit = \App\Models\Unit::factory()->create(['code' => 'PCS']);
+        $item = \App\Models\Item::factory()->create(['unit_id' => $unit->id, 'is_active' => true]);
+        \App\Models\VendorPrice::create(['item_id' => $item->id, 'vendor_id' => Vendor::factory()->create()->id, 'unit_id' => $unit->id, 'unit_ratio' => 1, 'base_unit_id' => $unit->id, 'price' => 1000, 'min_qty' => 1, 'status' => 'ACTIVE'])->forceFill(['is_preferred' => true])->save();
+        $po = ['site_id' => Site::factory()->create()->id, 'date' => '2026-10-26', 'items' => [['item_id' => $item->id, 'qty' => 2]]];
+        $first = $this->postJson('/api/purchase-orders', $po)->assertSuccessful()->json('data.0.number');
         $msg = $this->postJson('/api/purchase-orders', $po)->assertStatus(422)->json('errors.duplicate.0');
         $this->assertStringContainsString($first, $msg);
         $this->postJson('/api/purchase-orders', $po + ['allow_duplicate' => true])->assertSuccessful();

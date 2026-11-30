@@ -53,9 +53,12 @@ class DatasetExporterTest extends TestCase
         $this->assertFalse($sheet->getColumnDimension('A')->getAutoSize(), 'autosize must be off — it is what made large exports slow/heavy');
         $this->assertGreaterThan(0, $sheet->getColumnDimension('A')->getWidth(), 'a fixed width must be set instead');
 
-        // title (row 1) + blank spacer (row 2) + header (row 3) + 2 data rows
-        $this->assertSame(5, $sheet->getHighestRow());
-        $this->assertSame('A.0001', $sheet->getCell('A4')->getValue());
-        $this->assertSame('A.0002', $sheet->getCell('A5')->getValue());
+        // title, company, printed at (local time), blank spacer, header, 2 data rows
+        $this->assertSame(7, $sheet->getHighestRow());
+        $this->assertSame('PT SURYA INTI GAS', $sheet->getCell('A2')->getValue());
+        $this->assertSame('Dicetak '.now()->timezone('Asia/Jakarta')->format('d/m/Y H:i'), $sheet->getCell('A3')->getValue());
+        $this->assertSame('Kode', $sheet->getCell('A5')->getValue());
+        $this->assertSame('A.0001', $sheet->getCell('A6')->getValue());
+        $this->assertSame('A.0002', $sheet->getCell('A7')->getValue());
     }
 }

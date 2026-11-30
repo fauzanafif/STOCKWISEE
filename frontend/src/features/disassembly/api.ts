@@ -3,12 +3,13 @@ import { api } from '@/lib/api'
 import type { Paginated } from '@/types/inventory'
 
 /** Disassembly (unbuild): one product taken apart into its BoM components. Every quantity is in the item's Base UOM. */
-export type DsaStatus = 'DRAFT' | 'CONFIRMED' | 'IN_PROGRESS' | 'TO_CLOSE' | 'DONE' | 'CANCELLED'
+export type DsaStatus = 'DRAFT' | 'WAITING' | 'CONFIRMED' | 'IN_PROGRESS' | 'TO_CLOSE' | 'DONE' | 'CANCELLED'
 export type DsaKind = 'GOOD' | 'SCRAP' | 'MISSING'
 type Variant = 'warning' | 'default' | 'success' | 'neutral' | 'danger'
 
 export const DSA_STATUS: Record<DsaStatus, { label: string; variant: Variant }> = {
   DRAFT: { label: 'Draft', variant: 'neutral' },
+  WAITING: { label: 'Waiting approval', variant: 'warning' },
   CONFIRMED: { label: 'Confirmed', variant: 'default' },
   IN_PROGRESS: { label: 'In Progress', variant: 'warning' },
   TO_CLOSE: { label: 'To Close', variant: 'warning' },
@@ -25,6 +26,9 @@ export const DSA_MOVEMENT: Record<string, string> = {
 }
 
 export const DSA_ACTIVITY: Record<string, string> = {
+  SUBMITTED: 'Sent to approval', APPROVED_MANAGER: 'Approved by the Manager', APPROVED_DIRECTOR: 'Approved by the Direktur', RETURNED: 'Returned to draft',
+  COMPONENT_ADDED: 'Component added', COMPONENT_CHANGED: 'Component changed', COMPONENT_REMOVED: 'Component removed',
+  PRODUCT_REQUESTED: 'Product asked from the warehouse', RECEIPT_LINKED: 'Receipt linked', RECEIPT_UNLINKED: 'Receipt unlinked',
   CREATED: 'Created', UPDATED: 'Updated', CONFIRMED: 'Confirmed', STARTED: 'Disassembly started', FINISHED: 'Marked as finished',
   REOPENED: 'Reopened', VALIDATED: 'Validated & posted', CANCELLED: 'Cancelled', REVERSED: 'Reversed', ACCURATE_RECORDED: 'Marked as entered in Accurate',
   ENTRY_GOOD: 'Good result recorded', ENTRY_SCRAP: 'Scrap recorded', ENTRY_MISSING: 'Missing recorded', ENTRY_VOIDED: 'Entry voided',
@@ -38,8 +42,9 @@ export interface Dsa {
   product_code: string | null
   product_name: string | null
   base_unit: string | null
-  bom_code: string
-  bom_revision: number
+  /** null: made without a BoM */
+  bom_code: string | null
+  bom_revision: number | null
   planned_qty: number
   done_qty: number | null
   reserved_qty: number
@@ -71,6 +76,8 @@ export interface DsaComponent {
   open: number
   over: number
   is_extra: boolean
+  /** added by hand (not a BoM line) */
+  is_manual: boolean
   /** received through the order's Receipts */
   received: number
 }
@@ -108,7 +115,8 @@ type Step = { at: string | null; by: string | null }
 
 export interface DsaDetail extends Dsa {
   notes: string | null
-  mrp_bom_id: number
+  mrp_bom_id: number | null
+  approval: import('@/features/mrp/api').OrderApproval | null
   bom_status: string | null
   bom_changed: boolean
   dest_warehouse_id: number | null
@@ -128,7 +136,7 @@ export interface DsaDetail extends Dsa {
 }
 
 export interface DsaItem { id: number; code: string; description: string; unit: string | null; rounding: number | null; default_warehouse_id: number | null; available: number; active_bom_id: number | null }
-export interface DsaBom { id: number; code: string; revision: number; base_unit: string | null; lines: { item_id: number; code: string | null; description: string | null; qty: number; base_unit: string | null }[] }
+export interface DsaBom { id: number; code: string; revision: number; base_unit: string | null; output_qty?: number; lines: { item_id: number; code: string | null; description: string | null; qty: number; base_unit: string | null }[] }
 export interface DsaWarehouseStock { id: number; code: string; name: string; free: number; stock_known: boolean }
 export interface DsaDashboard { counts: Record<DsaStatus, number>; total: number; not_in_accurate: number; waiting: Dsa[]; not_in_accurate_list: Dsa[] }
 export interface DsaHistoryRow extends Dsa { components: { item_id: number; code: string | null; description: string | null; base_unit: string | null; good: number; scrap: number; missing: number; is_extra: boolean }[] }
@@ -149,8 +157,8 @@ export function useDsa(id: number) {
   return useQuery({ queryKey: [KEY, 'orders', id], queryFn: async () => (await api.get<{ data: DsaDetail }>(`/api/disassembly/orders/${id}`)).data.data })
 }
 
-export function useDsaDashboard() {
-  return useQuery({ queryKey: [KEY, 'dashboard'], queryFn: async () => (await api.get<{ data: DsaDashboard }>('/api/disassembly/dashboard')).data.data })
+export function useDsaDashboard(enabled = true) {
+  return useQuery({ enabled, queryKey: [KEY, 'dashboard'], queryFn: async () => (await api.get<{ data: DsaDashboard }>('/api/disassembly/dashboard')).data.data })
 }
 
 export function useDsaHistory(params: { from?: string; to?: string; item_id?: number | null; search?: string }) {
@@ -161,12 +169,13 @@ export function useDsaHistory(params: { from?: string; to?: string; item_id?: nu
   })
 }
 
-export function useDsaItems(q: string) {
+/** stock items; withBom: only the products with an active BoM */
+export function useDsaItems(q: string, withBom = false) {
   return useQuery({
-    queryKey: [KEY, 'items', q],
+    queryKey: [KEY, 'items', q, withBom],
     enabled: q.trim().length >= 2,
     placeholderData: keepPreviousData,
-    queryFn: async () => (await api.get<{ data: DsaItem[] }>('/api/disassembly/items', { params: { q } })).data.data,
+    queryFn: async () => (await api.get<{ data: DsaItem[] }>('/api/disassembly/items', { params: { q, all: withBom ? undefined : 1 } })).data.data,
   })
 }
 
@@ -196,7 +205,7 @@ export function useDsaUsers(enabled = true) {
 
 // ------------------------------------------------------------------ mutations
 
-export interface DsaPayload { item_id?: number; planned_qty?: string; source_warehouse_id?: number; dest_warehouse_id?: number | null; responsible_id?: number | null; notes?: string | null }
+export interface DsaPayload { item_id?: number; without_bom?: boolean; components?: { item_id: number; qty: string }[]; planned_qty?: string; source_warehouse_id?: number; dest_warehouse_id?: number | null; responsible_id?: number | null; notes?: string | null }
 
 export function useSaveDsa() {
   const qc = useQueryClient()
@@ -214,7 +223,11 @@ export function useDsaStep(id: number) {
   const onSuccess = (data: DsaDetail) => { qc.setQueryData([KEY, 'orders', id], data); void qc.invalidateQueries({ queryKey: [KEY] }) }
   const post = async (path: string, body?: Record<string, unknown>) => (await api.post<{ data: DsaDetail }>(`/api/disassembly/orders/${id}/${path}`, body ?? {})).data.data
   return {
-    confirm: useMutation({ mutationFn: () => post('confirm'), onSuccess }),
+    /** sends it to approval */
+    confirm: useMutation({ mutationFn: (note?: string | null) => post('confirm', { note }), onSuccess }),
+    decide: useMutation({ mutationFn: (d: { action: 'APPROVE' | 'RETURN'; note: string | null }) => post('decide', d), onSuccess }),
+    addComponent: useMutation({ mutationFn: (d: { item_id: number; qty: string; note: string | null }) => post('components', d), onSuccess }),
+    removeComponent: useMutation({ mutationFn: async (componentId: number) => (await api.delete<{ data: DsaDetail }>(`/api/disassembly/orders/${id}/components/${componentId}`)).data.data, onSuccess }),
     start: useMutation({ mutationFn: () => post('start'), onSuccess }),
     finish: useMutation({ mutationFn: (doneQty: string) => post('finish', { done_qty: doneQty }), onSuccess }),
     reopen: useMutation({ mutationFn: (note?: string | null) => post('reopen', { note }), onSuccess }),

@@ -1,3 +1,4 @@
+import { matchesWords } from '@/lib/search'
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Loader2 } from 'lucide-react'
@@ -42,7 +43,7 @@ export function ItemSerialsModal({ item, onClose }: { item: { id: number; code: 
   const { data, isLoading } = useItemSerials(item?.id ?? null)
   const [q, setQ] = useState('')
   const [status, setStatus] = useState<'' | ItemSerial['status']>('')
-  const rows = (data?.data ?? []).filter((r) => (!status || r.status === status) && r.serial.toLowerCase().includes(q.trim().toLowerCase()))
+  const rows = (data?.data ?? []).filter((r) => (!status || r.status === status) && matchesWords(r.serial, q))
   const m = data?.meta
 
   return (

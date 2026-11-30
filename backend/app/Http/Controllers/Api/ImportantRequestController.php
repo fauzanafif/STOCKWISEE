@@ -57,7 +57,7 @@ class ImportantRequestController extends Controller
         if ($request->boolean('overdue')) {
             $q->overdue();
         }
-        foreach (preg_split('/\s+/', $request->string('search')->trim()->value(), -1, PREG_SPLIT_NO_EMPTY) as $w) {
+        foreach (\App\Support\LooseSearch::words($request->string('search')->value()) as $w) {
             $q->where(fn ($x) => $x->where('number', 'like', "%{$w}%")->orWhere('title', 'like', "%{$w}%"));
         }
         match ($request->string('sort', 'recent')->value()) {
@@ -111,7 +111,7 @@ class ImportantRequestController extends Controller
     {
         $user = $request->user();
         $q = ImportantRequestService::assignableUsers()->where('users.id', '!=', $user->id)->orderBy('users.name');
-        if ($s = $request->string('search')->trim()->value()) {
+        foreach (\App\Support\LooseSearch::words($request->string('search')->value()) as $s) {
             $q->where(fn ($x) => $x->where('users.name', 'like', "%{$s}%")->orWhere('users.username', 'like', "%{$s}%"));
         }
         $users = $q->limit(500)->get(['users.id', 'users.name', 'users.username', 'users.position']);
@@ -147,7 +147,9 @@ class ImportantRequestController extends Controller
     {
         $data = $request->validate(['type' => ['required', Rule::in(array_keys(\App\Support\Documents\DocumentRegistry::TYPES))], 'id' => ['required', 'integer']]);
         $user = $request->user();
-        $rows = ImportantRequest::query()->where(['ref_type' => $data['type'], 'ref_id' => $data['id']])->orderByDesc('id')->limit(50)->get()
+        // a document kept one row per item line (Purchase Request, Receipt, Delivery Order) is one document whichever line opened it
+        $id = rescue(fn () => \App\Support\Documents\DocumentRegistry::find($data['type'], (int) $data['id'])->id, (int) $data['id'], false);
+        $rows = ImportantRequest::query()->where(['ref_type' => $data['type'], 'ref_id' => $id])->orderByDesc('id')->limit(50)->get()
             ->filter(fn (ImportantRequest $r) => $this->service->canView($user, $r))
             ->map(fn (ImportantRequest $r) => ['id' => $r->id, 'number' => $r->number, 'title' => $r->title, 'status' => $r->status,
                 'status_label' => ImportantRequestService::STATUS_LABELS[$r->status] ?? $r->status, 'created_at' => $r->created_at?->toIso8601String()])

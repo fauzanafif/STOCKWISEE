@@ -31,7 +31,7 @@ class StockCardController extends Controller
             ->withSum('entries as total_in', 'qty_in')->withSum('entries as total_out', 'qty_out')->withCount('entries')
             ->orderBy('stock_cards.card_number');
         $request->whenFilled('project_id', fn ($v) => $v === 'none' ? $q->whereNull('stock_cards.project_id') : $q->where('stock_cards.project_id', (int) $v));
-        if ($s = trim((string) $request->string('search'))) {
+        foreach (\App\Support\LooseSearch::words($request->string('search')->value()) as $s) {
             $q->where(fn ($w) => $w->where('stock_cards.card_number', 'like', "%{$s}%")->orWhere('items.code', 'like', "%{$s}%")
                 ->orWhereLoose('items.description', $s)->orWhere('stock_cards.person_in_charge', 'like', "%{$s}%"));
         }
@@ -73,14 +73,14 @@ class StockCardController extends Controller
 
         $items = Item::query()->with('unit:id,code')
             ->where(function ($q) use ($code, $words) {
-                $q->whereRaw('REPLACE(UPPER(code), " ", "") LIKE ?', ["%{$code}%"])
+                $q->whereRaw("REPLACE(UPPER(code), ' ', '') LIKE ?", ["%{$code}%"])
                     ->orWhere(function ($q) use ($words) {
                         foreach ($words as $w) {
                             $q->whereLoose('description', $w);
                         }
                     });
             })
-            ->orderByRaw('CASE WHEN REPLACE(UPPER(code), " ", "") = ? THEN 0 WHEN REPLACE(UPPER(code), " ", "") LIKE ? THEN 1 ELSE 2 END', [$code, "{$code}%"])
+            ->orderByRaw("CASE WHEN REPLACE(UPPER(code), ' ', '') = ? THEN 0 WHEN REPLACE(UPPER(code), ' ', '') LIKE ? THEN 1 ELSE 2 END", [$code, "{$code}%"])
             ->orderByDesc('is_active')->orderBy('code')
             ->limit(30)->get()
             ->map(fn (Item $i) => [

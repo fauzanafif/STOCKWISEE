@@ -334,18 +334,9 @@ class PpbApprovalService
         if ($lines->isEmpty()) {
             return; // Accurate already has a PO for every line
         }
-        $date = now();
-        $number = $this->numbers->next('PO', 'PPB', $date);
-        preg_match('/(\d+)$/', $number, $m);
-        $po = PurchaseOrder::create([
-            'number' => $number, 'prefix' => 'PPB', 'year' => (int) $date->format('y'), 'month' => (int) $date->format('n'), 'sequence' => (int) $m[1],
-            'date' => $date->toDateString(), 'vendor_id' => null, 'site_id' => $user->site_id ?? DB::table('sites')->value('id'),
-            'status' => self::WAITING, 'subtotal' => 0, 'tax' => 0, 'total' => 0,
-            'notes' => $stockwise
+        $po = $this->newEntry($noPpb, $user, $stockwise
                 ? "Dari PPB {$noPpb} (STOCKWISE), disetujui {$user->name}. Lengkapi vendor & harga untuk jadi PO STOCKWISE."
-                : "Dari PPB {$noPpb}, disetujui {$user->name}. Vendor & harga mengikuti PO di Accurate.",
-            'from_ppb_approval' => $noPpb, 'approved_by' => $user->id, 'approved_at' => $date, 'created_by' => $user->id,
-        ]);
+                : "Dari PPB {$noPpb}, disetujui {$user->name}. Vendor & harga mengikuti PO di Accurate.");
         $units = DB::table('units')->pluck('id', 'code')->mapWithKeys(fn ($id, $code) => [mb_strtoupper($code) => $id]);
         $items = Item::whereIn('code', $lines->pluck('kode_barang')->filter())->pluck('id', 'code');
         foreach ($lines as $l) {
@@ -357,6 +348,53 @@ class PpbApprovalService
                 'unit_price' => 0, 'line_total' => 0, 'qty_received' => 0, 'line_status' => self::WAITING,
             ]);
         }
+    }
+
+    /**
+     * The entry of an approved PPB that holds its lines still to be ordered (made again when there is none).
+     *
+     * @param  int|null  $exceptPo  not this one (a line is taken out of it)
+     */
+    public function waitingEntry(string $noPpb, User $user, ?int $exceptPo = null): PurchaseOrder
+    {
+        $open = PurchaseOrder::where('from_ppb_approval', $noPpb)->where('status', self::WAITING)->when($exceptPo, fn ($q) => $q->whereKeyNot($exceptPo))->first();
+
+        return $open ?? $this->newEntry($noPpb, $user, "Dari PPB {$noPpb} (STOCKWISE), belum dibuatkan PO.");
+    }
+
+    /** What a line waiting for its PO holds: what the PPB asks. */
+    public static function waitingValues(Ppb $l): array
+    {
+        return [
+            'approved_ppb_id' => $l->id, 'item_id' => $l->kode_barang ? Item::where('code', $l->kode_barang)->value('id') : null,
+            'description_raw' => mb_substr((string) ($l->deskripsi_barang ?: $l->kode_barang ?: '-'), 0, 400),
+            'qty' => $l->kuantitas ?? 0, 'unit_id' => $l->satuan ? DB::table('units')->where('code', mb_strtoupper($l->satuan))->value('id') : null,
+            'unit_ratio' => $l->unit_ratio, 'base_unit' => $l->base_satuan, 'vendor_id' => null,
+            'unit_price' => 0, 'line_total' => 0, 'qty_received' => 0, 'line_status' => self::WAITING, 'quote_stage' => null,
+        ];
+    }
+
+    /** An order without a Purchase Request waiting in Orders, like the items of one: its own entry, needed by $needed. */
+    public function directEntry(User $user, ?string $notes, ?string $needed, ?string $requester = null, ?string $divisi = null): PurchaseOrder
+    {
+        $entry = $this->newEntry(null, $user, $notes ?? 'Order non-PR');
+        $entry->update(['expected_date' => $needed] + (\App\Support\SchemaCache::hasColumn('purchase_orders', 'requester_name') ? ['requester_name' => $requester, 'divisi' => $divisi] : []));
+
+        return $entry;
+    }
+
+    private function newEntry(?string $noPpb, User $user, string $notes): PurchaseOrder
+    {
+        $date = now();
+        $number = $this->numbers->next('PO', 'PPB', $date);
+        preg_match('/(\d+)$/', $number, $m);
+
+        return PurchaseOrder::create([
+            'number' => $number, 'prefix' => 'PPB', 'year' => (int) $date->format('y'), 'month' => (int) $date->format('n'), 'sequence' => (int) $m[1],
+            'date' => $date->toDateString(), 'vendor_id' => null, 'site_id' => $user->site_id ?? DB::table('sites')->value('id'),
+            'status' => self::WAITING, 'subtotal' => 0, 'tax' => 0, 'total' => 0, 'notes' => $notes,
+            'from_ppb_approval' => $noPpb, 'approved_by' => $user->id, 'approved_at' => $date, 'created_by' => $user->id,
+        ]);
     }
 
     /** REJECT after an approval: its "Menunggu PO" lines leave the PO table (and the Draft PO). */

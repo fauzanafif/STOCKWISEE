@@ -39,11 +39,12 @@ class PpbController extends Controller
 
         // free text, word by word: every word must be found somewhere on this
         // line — no. PPB, barang, peminta, divisi, catatan, or the no. PO/RI it's linked to
-        foreach (preg_split('/\s+/', $request->string('search')->trim()->value(), -1, PREG_SPLIT_NO_EMPTY) as $w) {
+        foreach (\App\Support\LooseSearch::words($request->string('search')->value()) as $w) {
             $query->where(fn ($q) => $q->where('no_ppb', 'like', "%{$w}%")
                 ->orWhereLoose('kode_barang', $w)
                 ->orWhereLoose('deskripsi_barang', $w)
-                ->orWhere('peminta', 'like', "%{$w}%")
+                ->orWhereIn('kode_barang', \App\Models\ItemAlias::itemCodes($w))
+                    ->orWhere('peminta', 'like', "%{$w}%")
                 ->orWhere('divisi', 'like', "%{$w}%")
                 ->orWhere('keterangan', 'like', "%{$w}%")
                 ->orWhere('catatan_baris', 'like', "%{$w}%")
@@ -348,6 +349,8 @@ class PpbController extends Controller
             $ref = match (true) {
                 $d === null => null,
                 $req !== null => ['type' => 'REQUEST', 'label' => $req->number, 'to' => "/item-requests/{$req->id}", 'hint' => 'Kekurangan Request Barang'],
+                preg_match('/^Kekurangan untuk (\S+):/', (string) $d->basis, $m) === 1 => ['type' => 'MO', 'label' => $m[1],
+                    'to' => ($mo = \App\Models\MrpProduction::where('number', $m[1])->value('id')) ? "/mrp/orders/{$mo}" : "/ppb/drafts/{$d->ppb_draft_id}", 'hint' => 'Kekurangan komponen Manufacturing Order'],
                 $d->draft?->source === 'RESTOCK' => ['type' => 'SAFETY_STOCK', 'label' => 'Safety stock', 'to' => "/ppb/drafts/{$d->ppb_draft_id}",
                     'hint' => trim(($d->draft?->number ?? '').($d->basis ? " · {$d->basis}" : ''), ' ·')],
                 default => ['type' => 'DRAFT', 'label' => $d->draft?->number ?? 'Draft PPB', 'to' => "/ppb/drafts/{$d->ppb_draft_id}", 'hint' => 'Draft PPB'],

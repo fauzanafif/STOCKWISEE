@@ -26,7 +26,7 @@ class PpbDraftTest extends TestCase
 
         $draft = $this->postJson('/api/ppb-drafts', ['items' => [['item_id' => $a->id], ['item_id' => $b->id, 'qty' => 7]]])
             ->assertCreated()->assertJsonPath('data.status', 'DRAFT')->json('data');
-        $this->assertMatchesRegularExpression('#^RST/\d{2}/[IVX]+/001$#', $draft['number']);
+        $this->assertMatchesRegularExpression('#^RST/[IVX]+/\d{2}/001$#', $draft['number']);
         $this->assertSame(['BRG.1', 'BRG.2'], array_column($draft['lines'], 'kode_barang'));
         $this->assertSame(7.0, (float) $draft['lines'][1]['qty']);
         $this->assertGreaterThan(0, (float) $draft['lines'][0]['qty'], 'suggested qty never 0');

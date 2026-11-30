@@ -22,6 +22,9 @@ import { LoginPage } from '@/pages/LoginPage'
 import { NpbgDetailPage } from '@/pages/NpbgDetailPage'
 import { NpbgListPage } from '@/pages/NpbgListPage'
 import { OpnameRoute } from '@/pages/opname/OpnameRoute'
+import { StockAdjustmentListPage } from '@/pages/stockAdjustments/StockAdjustmentListPage'
+import { StockAdjustmentFormPage } from '@/pages/stockAdjustments/StockAdjustmentFormPage'
+import { StockAdjustmentDetailPage } from '@/pages/stockAdjustments/StockAdjustmentDetailPage'
 import { OpnameOrderPage } from '@/pages/opname/OpnameOrderPage'
 import { OpnameDashboardPage } from '@/pages/opname/OpnameDashboardPage'
 import { OpnameListPage } from '@/pages/OpnameListPage'
@@ -30,7 +33,7 @@ import { StockCardProjectsPage } from '@/pages/StockCardProjectsPage'
 import { StockCardProjectPage } from '@/pages/StockCardProjectPage'
 import { PoDetailPage } from '@/pages/PoDetailPage'
 import { PoListPage } from '@/pages/PoListPage'
-import { PoDraftPage, PoReadyPage } from '@/pages/PoFlowPages'
+import { PoReadyPage } from '@/pages/PoFlowPages'
 import { PriceListPage } from '@/pages/PriceListPage'
 import { PriceListDraftListPage, PriceListDraftPage } from '@/pages/PriceListDraftPages'
 import { DataQualityPage } from '@/pages/DataQualityPage'
@@ -40,7 +43,6 @@ import { RiDetailPage } from '@/pages/RiDetailPage'
 import { RiListPage } from '@/pages/RiListPage'
 import { SyncPage } from '@/pages/SyncPage'
 import { UserLogPage } from '@/pages/UserLogPage'
-import { AccurateOnlinePage } from '@/pages/AccurateOnlinePage'
 import { BorrowPage } from '@/pages/tracking/BorrowPage'
 import { LendPage } from '@/pages/tracking/LendPage'
 import { MaintenancePage } from '@/pages/tracking/MaintenancePage'
@@ -55,6 +57,11 @@ import { AutoRefreshPage } from '@/pages/AutoRefreshPage'
 import { GuidePage } from '@/pages/GuidePage'
 import { SharedStockCardLayout, SharedStockCardProject } from '@/pages/SharedStockCardLayout'
 import { PublicItemRequestPage } from '@/pages/PublicItemRequestPage'
+import { PublicQuotationPage } from '@/pages/PublicQuotationPage'
+import { SalesQuotationListPage } from '@/pages/sales/SalesQuotationListPage'
+import { SalesQuotationDetailPage } from '@/pages/sales/SalesQuotationDetailPage'
+import { SalesQuotationFormPage } from '@/pages/sales/SalesQuotationFormPage'
+import { SalesInformationPage } from '@/pages/sales/SalesInformationPage'
 import { ItemRequestListPage } from '@/pages/ItemRequestListPage'
 import { ItemRequestDetailPage } from '@/pages/ItemRequestDetailPage'
 import { ApprovalPage } from '@/pages/ApprovalPage'
@@ -72,6 +79,12 @@ import { DisassemblyDetailPage } from '@/pages/disassembly/DisassemblyDetailPage
 import { DisassemblyHistoryPage } from '@/pages/disassembly/DisassemblyHistoryPage'
 import { RequestStatusPage } from '@/pages/RequestStatusPage'
 import { APPROVAL_PERMISSIONS } from '@/features/itemRequests/api'
+import { SalesOrderListPage } from '@/pages/sales/SalesOrderListPage'
+import { SalesOrderDetailPage } from '@/pages/sales/SalesOrderDetailPage'
+import { SalesOrderFormPage } from '@/pages/sales/SalesOrderFormPage'
+import { CustomersPage } from '@/pages/sales/CustomersPage'
+import { WarehousesPage } from '@/pages/warehouses/WarehousesPage'
+import { WarehouseDetailPage } from '@/pages/warehouses/WarehouseDetailPage'
 
 export const router = createBrowserRouter([
   { path: '/login', element: <LoginPage /> },
@@ -87,6 +100,8 @@ export const router = createBrowserRouter([
   },
   // Request Barang through a share link: no account, can only send a request.
   { path: '/form/request/:token', element: <PublicItemRequestPage /> },
+  // the customer's Quotation Link: view and answer a quotation, no account
+  { path: '/quotation/:token', element: <PublicQuotationPage /> },
   // Cek Permintaan: a requester follows their requests without an account
   { path: '/cek-permintaan', element: <RequestStatusPage /> },
   { path: '/cek-permintaan/:token', element: <RequestStatusPage /> },
@@ -234,8 +249,11 @@ export const router = createBrowserRouter([
           },
           {
             element: <RequirePermission permission={['ppb.view']} />,
+            children: [{ path: '/ppb', element: <PpbListPage /> }],
+          },
+          {
+            element: <RequirePermission permission={['ppb.view']} />,
             children: [
-              { path: '/ppb', element: <PpbListPage /> },
               { path: '/ppb/:id', element: <PpbDetailPage /> },
             ],
           },
@@ -247,8 +265,12 @@ export const router = createBrowserRouter([
           {
             // Price List: the standing prices, Item × Vendor (apart from any Purchase Request)
             element: <RequirePermission permission={['rfq.view']} />,
+            children: [{ path: '/price-list', element: <PriceListPage /> }],
+          },
+          {
+            // the Director picks the vendors in the drafts
+            element: <RequirePermission permission={['rfq.view', 'po.approve_director']} />,
             children: [
-              { path: '/price-list', element: <PriceListPage /> },
               { path: '/price-list/drafts', element: <PriceListDraftListPage /> },
               { path: '/price-list/drafts/:id', element: <PriceListDraftPage /> },
             ],
@@ -258,9 +280,9 @@ export const router = createBrowserRouter([
             element: <RequirePermission permission={['po.create', 'po.approve_director']} />,
             children: [
               { path: '/purchase-orders/siap-po', element: <PoReadyPage /> },
-              { path: '/purchase-orders/draft', element: <PoDraftPage /> },
-              { path: '/purchase-orders/draft-harga', element: <Navigate to="/purchase-orders/draft" replace /> },
-              { path: '/purchase-orders/penawaran', element: <Navigate to="/purchase-orders/draft" replace /> },
+              { path: '/purchase-orders/draft', element: <Navigate to="/purchase-orders/siap-po" replace /> },
+              { path: '/purchase-orders/draft-harga', element: <Navigate to="/purchase-orders/siap-po" replace /> },
+              { path: '/purchase-orders/penawaran', element: <Navigate to="/purchase-orders/siap-po" replace /> },
             ],
           },
           {
@@ -283,6 +305,63 @@ export const router = createBrowserRouter([
               { path: '/stock-card', element: <StockCardProjectsPage /> },
               { path: '/stock-card/project/:projectId', element: <StockCardProjectPage /> },
               { path: '/stock-card/:id', element: <StockCardPage /> },
+            ],
+          },
+          {
+            element: <RequirePermission permission={['adjustment.view', 'adjustment.create', 'adjustment.approve', 'adjustment.post']} />,
+            children: [
+              { path: '/stock-adjustments', element: <StockAdjustmentListPage /> },
+              { path: '/stock-adjustments/:id', element: <StockAdjustmentDetailPage /> },
+            ],
+          },
+          {
+            element: <RequirePermission permission="so.view" />,
+            children: [
+              { path: '/sales-orders', element: <SalesOrderListPage /> },
+              { path: '/sales-orders/:id', element: <SalesOrderDetailPage /> },
+            ],
+          },
+          {
+            element: <RequirePermission permission="sq.view" />,
+            children: [
+              { path: '/sales-quotations', element: <SalesQuotationListPage /> },
+              { path: '/sales-quotations/:id', element: <SalesQuotationDetailPage /> },
+            ],
+          },
+          {
+            element: <RequirePermission permission="sq.create" />,
+            children: [
+              { path: '/sales-quotations/new', element: <SalesQuotationFormPage key="new" /> },
+              { path: '/sales-quotations/:id/edit', element: <SalesQuotationFormPage key="edit" /> },
+            ],
+          },
+          {
+            element: <RequirePermission permission="si.view" />,
+            children: [{ path: '/sales-information', element: <SalesInformationPage /> }],
+          },
+          {
+            element: <RequirePermission permission="so.create" />,
+            children: [
+              { path: '/sales-orders/new', element: <SalesOrderFormPage key="new" /> },
+              { path: '/sales-orders/:id/edit', element: <SalesOrderFormPage key="edit" /> },
+            ],
+          },
+          {
+            element: <RequirePermission permission="master.customer.manage" />,
+            children: [{ path: '/customers', element: <CustomersPage /> }],
+          },
+          {
+            element: <RequirePermission permission="master.warehouse.view" />,
+            children: [
+              { path: '/warehouses', element: <WarehousesPage /> },
+              { path: '/warehouses/:id', element: <WarehouseDetailPage /> },
+            ],
+          },
+          {
+            element: <RequirePermission permission="adjustment.create" />,
+            children: [
+              { path: '/stock-adjustments/new', element: <StockAdjustmentFormPage /> },
+              { path: '/stock-adjustments/:id/edit', element: <StockAdjustmentFormPage /> },
             ],
           },
           {
@@ -346,10 +425,6 @@ export const router = createBrowserRouter([
               { path: '/sync/agent-log', element: <Navigate to="/sync/history" replace /> },
               { path: '/sync/history', element: <SyncPage /> },
             ],
-          },
-          {
-            element: <RequirePermission permission="accurate.session.view" />,
-            children: [{ path: '/accurate/online', element: <AccurateOnlinePage /> }],
           },
           {
             element: <RequirePermission permission="user.view" />,

@@ -46,7 +46,7 @@ describe('LoginPage', () => {
 
     await userEvent.type(screen.getByLabelText(/username/i), 'admingudang')
     await userEvent.type(screen.getByLabelText('Password'), 'password')
-    await userEvent.click(screen.getByRole('button', { name: 'In' }))
+    await userEvent.click(screen.getByRole('button', { name: /sign in/i }))
 
     await waitFor(() => expect(post).toHaveBeenCalledWith('/api/login', {
       username: 'admingudang',
@@ -66,9 +66,21 @@ describe('LoginPage', () => {
 
     await userEvent.type(screen.getByLabelText(/username/i), 'x')
     await userEvent.type(screen.getByLabelText('Password'), 'y')
-    await userEvent.click(screen.getByRole('button', { name: 'In' }))
+    await userEvent.click(screen.getByRole('button', { name: /sign in/i }))
 
     expect(await screen.findByRole('alert')).toHaveTextContent('Username atau password salah.')
     expect(localStorage.getItem('stockwise_token')).toBeNull()
+  })
+})
+
+describe('LoginPage checks', () => {
+  beforeEach(() => setToken(null))
+
+  it('asks for both fields before calling the server', async () => {
+    const post = vi.spyOn(api, 'post')
+    renderWithProviders(<LoginPage />)
+    await userEvent.click(screen.getByRole('button', { name: /sign in/i }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Fill in your username and password.')
+    expect(post).not.toHaveBeenCalled()
   })
 })

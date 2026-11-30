@@ -37,15 +37,20 @@ class PpbDraftController extends Controller
     {
         // To do: what is not waiting in a saved draft
         $q = PpbDraftLine::query()->whereNull('ppb_id')->whereNull('saved_draft_id')
-            ->whereHas('draft', fn ($d) => $d->where('status', 'DRAFT')->when($request->filled('source'), fn ($x) => $x->where('source', strtoupper((string) $request->input('source')))))
+            ->whereHas('draft', fn ($d) => $d->where('status', 'DRAFT'))
             ->with(['draft:id,number,source,item_request_id,divisi,tgl_diperlukan,peminta,created_at,created_by', 'draft.creator:id,name',
                 'draft.itemRequest:id,number,requester_name,divisi,needed_date,urgency', 'item.snapshot:item_id,available,stock_known']);
-        if ($s = $request->string('search')->trim()->value()) {
+        foreach (\App\Support\LooseSearch::words($request->string('search')->value()) as $s) {
             $q->where(fn ($w) => $w->where('deskripsi_barang', 'like', "%{$s}%")->orWhere('kode_barang', 'like', "%{$s}%")
                 ->orWhereHas('draft', fn ($d) => $d->where('number', 'like', "%{$s}%")->orWhere('peminta', 'like', "%{$s}%"))
                 ->orWhereHas('draft.itemRequest', fn ($r) => $r->where('number', 'like', "%{$s}%")->orWhere('requester_name', 'like', "%{$s}%")));
         }
-        $rows = $q->orderBy('id')->get();
+        $all = $q->orderBy('id')->get();
+        // REQUEST (an Item Request), MO (what a Manufacturing Order is short of), RESTOCK (Safety Stock)
+        $mos = \App\Models\MrpProduction::whereIn('number', $all->map(fn ($l) => self::moOf($l))->filter()->unique()->all())->pluck('id', 'number');
+        $typeOf = fn (PpbDraftLine $l) => $l->draft->source === 'RESTOCK' && self::moOf($l) ? 'MO' : $l->draft->source;
+        $bySource = $all->countBy($typeOf)->all();
+        $rows = $request->filled('source') ? $all->filter(fn ($l) => $typeOf($l) === strtoupper((string) $request->input('source')))->values() : $all;
         $sameItem = $rows->whereNotNull('item_id')->countBy('item_id');
 
         return response()->json(['data' => $rows->map(fn (PpbDraftLine $l) => [
@@ -55,7 +60,7 @@ class PpbDraftController extends Controller
             // the same item is in this list more than once (worth one PPB together)
             'same_item_lines' => $l->item_id ? (int) $sameItem[$l->item_id] : 1,
             'source' => [
-                'type' => $l->draft->source, 'draft_id' => $l->draft->id, 'draft_number' => $l->draft->number,
+                'type' => $typeOf($l), 'mo' => ($no = self::moOf($l)) ? ['id' => $mos[$no] ?? null, 'number' => $no] : null, 'draft_id' => $l->draft->id, 'draft_number' => $l->draft->number,
                 'item_request_id' => $l->draft->item_request_id, 'item_request_number' => $l->draft->itemRequest?->number,
                 'requester' => $l->draft->itemRequest?->requester_name ?? $l->draft->peminta, 'urgency' => $l->draft->itemRequest?->urgency,
                 'divisi' => $l->draft->itemRequest?->divisi ?? $l->draft->divisi,
@@ -63,7 +68,13 @@ class PpbDraftController extends Controller
                 'created_by' => $l->draft->creator?->name,
             ],
             'created_at' => $l->created_at?->copy()->timezone(config('app.timezone'))->toIso8601String(),
-        ])->values(), 'meta' => ['total' => $rows->count(), 'by_source' => (object) $rows->countBy(fn ($l) => $l->draft->source)->all()]]);
+        ])->values(), 'meta' => ['total' => $rows->count(), 'by_source' => (object) $bySource]]);
+    }
+
+    /** The Manufacturing Order a line was asked for (ProductionService::requestShortage), if any. */
+    private static function moOf(PpbDraftLine $l): ?string
+    {
+        return preg_match('/^Kekurangan untuk (\S+):/', (string) $l->basis, $m) ? $m[1] : null;
     }
 
     /** POST /ppb-draft-lines/submit {line_ids, no_ppb, tgl_ppb, divisi?, tgl_diperlukan?, keterangan?} — the picked lines become ONE PPB. */

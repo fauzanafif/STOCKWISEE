@@ -1,3 +1,4 @@
+import { matchesWords } from '@/lib/search'
 import { useMemo, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { LayoutGrid, Moon, RotateCcw, SearchX, Sun, Sunrise, Sunset } from 'lucide-react'
@@ -151,7 +152,7 @@ export function AppsPage() {
 
   // search by name: the app's name or the name of a menu in it
   const needle = q.trim().toLowerCase()
-  const hit = (...words: (string | undefined)[]) => !needle || words.join(' ').toLowerCase().includes(needle)
+  const hit = (...words: (string | undefined)[]) => matchesWords(words.join(' '), needle)
   const shownApps = ordered.filter((a) => hit(a.label, ...a.items.flatMap((i) => [i.label, ...(i.children ?? []).map((c) => c.label)])))
   const shownOthers = others.filter((i) => hit(i.label, ...(i.children ?? []).map((c) => c.label)))
   const custom = !!order?.length

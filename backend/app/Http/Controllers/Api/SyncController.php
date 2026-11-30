@@ -5,10 +5,10 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\Item;
 use App\Models\SyncBatch;
-use App\Services\Accurate\AccurateSyncService;
-use App\Support\BackgroundArtisan;
+use App\Support\Prices;
 use App\Support\SyncDiff;
 use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
 
 class SyncController extends Controller
 {
@@ -70,12 +70,15 @@ class SyncController extends Controller
         $summary = [];
         $noChange = 0;
         $matched = 0;
+        $money = Prices::purchase(request()->user());
         foreach ($query->lazy(1000) as $log) {
             $changes = match ($log->action) {
                 'UPDATE' => SyncDiff::changes($log->old_data, $log->new_data),
                 'DELETE' => SyncDiff::removed($log->old_data),
                 default => [],
             };
+            // a change of price is said to have happened, not what it became
+            $changes = $money ? $changes : array_map(fn ($c) => Prices::isMoney($c['field']) ? ['from' => $c['from'] === null ? null : '***', 'to' => $c['to'] === null ? null : '***'] + $c : $c, $changes);
             if ($log->action === 'UPDATE' && $changes === []) {
                 $noChange++;
 
@@ -107,7 +110,7 @@ class SyncController extends Controller
      * payload as kode_barang; for 'item' it is the source_id; po / stock_opname
      * log a whole document, so no single item.
      */
-    protected function present(\Illuminate\Support\Collection $logs): \Illuminate\Support\Collection
+    protected function present(Collection $logs): Collection
     {
         $codeOf = function ($log) {
             if ($log->entity === 'item') {
@@ -147,47 +150,6 @@ class SyncController extends Controller
                 'changes' => $log->getAttribute('changes') ?? [],
                 'created_at' => $log->created_at,
             ];
-        });
-    }
-
-    public function store(Request $request, AccurateSyncService $service)
-    {
-        // Staging refresh (~15s for 20 tables) + ~9,600-row item upsert can
-        // exceed PHP's default 30s limit; matches the pattern already used by
-        // LegacyExportController for its own long-running operation.
-        // On this production server, 300s was measured too low (~8.6 rows/sec
-        // against real Accurate data needs ~19 min for a full batch — see
-        // AccurateIngestController::complete() for the measurement), and
-        // 1800s was ALSO hit (finishFromStaging()'s STPP/UsedReturn
-        // derivation after the item loop adds real time beyond that
-        // estimate). Raised again to match; keep in sync with
-        // AccurateIngestController::complete().
-        //
-        // 2026-09-26: processed in a background process (see
-        // AccurateIngestController::complete()) so pressing this button no
-        // longer freezes the web app for everyone for up to an hour. The
-        // response is the RUNNING batch (202); the UI follows progress via
-        // GET /api/sync/status.
-        $batch = $service->startManual($request->user()?->id);
-
-        if ($batch->wasRecentlyCreated) {
-            try {
-                BackgroundArtisan::start('accurate:finish-batch', ['batch' => $batch->id]);
-            } catch (\Throwable $e) {
-                report($e);
-                set_time_limit(7200);
-                $service->finishFromStaging($batch);
-            }
-        }
-
-        $batch = $batch->fresh();
-
-        return response()->json([
-            'data' => $this->batchSummary($batch),
-        ], match ($batch->status) {
-            'FAILED' => 502,
-            'RUNNING' => 202,
-            default => 201,
         });
     }
 

@@ -10,11 +10,19 @@ class PriceListDraft extends Model
 {
     public const DRAFT = 'DRAFT';
 
+    /** sent to the Direktur, who picks a vendor per item and approves (or returns it) */
+    public const WAITING = 'WAITING';
+
     public const DONE = 'DONE';
 
-    protected $fillable = ['number', 'note', 'status', 'created_by', 'done_by', 'done_at', 'done_note'];
+    protected $fillable = ['number', 'note', 'status', 'created_by', 'done_by', 'done_at', 'done_note', 'submitted_at', 'submitted_by', 'return_note'];
 
-    protected $casts = ['done_at' => 'datetime'];
+    protected $casts = ['done_at' => 'datetime', 'submitted_at' => 'datetime'];
+
+    public function submitter(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'submitted_by');
+    }
 
     public function creator(): BelongsTo
     {

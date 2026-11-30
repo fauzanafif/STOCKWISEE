@@ -5,7 +5,8 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { usePoDivisiOptions, usePoList, useVendors, type PoListRow } from '@/features/purchasing/api'
 import { Plus, Search, ShoppingCart, X } from 'lucide-react'
 import { useAuth } from '@/auth/AuthContext'
-import { PoFormModal } from '@/components/PoFormModal'
+import { PoCreateModal } from '@/components/PoCreateModal'
+import { AddDirectModal } from '@/components/purchasing/AddDirectModal'
 import { ExportBar } from '@/components/export/ExportBar'
 import { PageHeader } from '@/components/PageHeader'
 import { ColumnMenu, useHiddenColumns, visibleColumns } from '@/components/ColumnVisibility'
@@ -67,7 +68,7 @@ const columns: Column<PoListRow>[] = [
     header: 'Purchase Request',
     cell: (r) => (
       <DocCell date={fmtDate(r.ppb_date)}>
-        <DocText text={r.ppb_no} className="text-[13px]" />
+        {r.is_manual && !r.ppb_no ? <Badge variant="neutral">Direct item</Badge> : <DocText text={r.ppb_no} className="text-[13px]" />}
         {r.ppb_approval?.po_without_approval && <span className="mt-0.5 block"><PpbApprovalBadge approval={r.ppb_approval} /></span>}
       </DocCell>
     ),
@@ -89,7 +90,9 @@ const columns: Column<PoListRow>[] = [
 export function PoListPage() {
   const navigate = useNavigate()
   const { hasPermission } = useAuth()
+  // PR = from a Purchase Request; ITEM = an order without one (non-PR)
   const [formOpen, setFormOpen] = useState(false)
+  const [adding, setAdding] = useState(false)
   // ?search=<no. dokumen> — opened from a document link elsewhere (DocLink)
   const [params] = useSearchParams()
   const urlSearch = params.get('search') ?? ''
@@ -117,7 +120,7 @@ export function PoListPage() {
     date_from: dateFrom || undefined, date_to: dateTo || undefined, source: source || undefined,
   }
   const { data, isLoading } = usePoList({ ...activeFilters, page })
-  const { data: vendors } = useVendors()
+  const { data: vendors } = useVendors({}, hasPermission('master.vendor.view'))
   const { data: divisiOptions } = usePoDivisiOptions()
   // every filter change starts again from the first page
   const resetPage = <T,>(fn: (v: T) => void) => (v: T) => { fn(v); setPage(1) }
@@ -139,12 +142,16 @@ export function PoListPage() {
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <ExportBar dataset="purchase-orders" filters={activeFilters} filenameBase="purchase-order" viewPermission="po.view" columns={visibleKeys} />
-            {hasPermission('po.create') && (
+            {hasPermission('po.create') && <>
+              <Button size="sm" variant="outline" title="Items to buy without a Purchase Request: they wait in Orders like the others" onClick={() => setAdding(true)}>
+                <Plus className="size-4" />
+                Add (non-PR)
+              </Button>
               <Button size="sm" onClick={() => setFormOpen(true)}>
                 <Plus className="size-4" />
-                Add PO
+                Create PO
               </Button>
-            )}
+            </>}
           </div>
         }
       />
@@ -209,7 +216,8 @@ export function PoListPage() {
         emptyText={hasFilters ? 'No PO items for this filter.' : 'No PO data yet.'}
       />
 
-      <PoFormModal open={formOpen} onClose={() => setFormOpen(false)} />
+      {adding && <AddDirectModal onClose={() => setAdding(false)} />}
+      {formOpen && <PoCreateModal mode="PR" onClose={() => setFormOpen(false)} onDone={() => setFormOpen(false)} />}
     </div>
   )
 }

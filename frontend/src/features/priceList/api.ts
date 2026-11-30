@@ -38,12 +38,24 @@ export interface PriceCell {
   final_price?: number | null
   /** what it still lacks: 'tax' (PPN not recorded), 'source' (no PI document nor vendor quotation no.) */
   missing?: string[]
+  /** the Direktur's pick for the item (approved Draft PI) */
+  preferred?: boolean
+  /** the unit the item is stocked in */
+  stock_unit?: string | null
+  /** FIXED: a ratio. VARIABLE: counted at receipt. UNKNOWN: to be reviewed */
+  conversion?: 'FIXED' | 'VARIABLE' | 'UNKNOWN'
+  updated_at?: string | null
+  updated_by?: string | null
+  /** the vendor's note on this price */
+  note?: { text: string; by: string | null; at: string | null } | null
 }
 
 export interface MatrixRow {
   item: { id: number; code: string; description: string; unit: string | null; category: string | null }
   cells: Record<string, PriceCell>
   lowest_price_id: number | null
+  /** false: sold in units that cannot be compared (per KG and per PCS) */
+  comparable?: boolean
   price_count: number
 }
 
@@ -62,7 +74,8 @@ export interface PriceRow extends PriceCell {
   vendor_id: number
   vendor: string | null
   unit_id: number
-  unit_ratio: number
+  /** null: the content varies */
+  unit_ratio: number | null
   valid_from: string | null
   stored_status: PriceStatus
   notes: string | null
@@ -146,7 +159,7 @@ export function usePurchaseUnits(itemId: number | null) {
     queryKey: ['price-list', 'units', itemId],
     enabled: !!itemId,
     staleTime: 5 * 60_000,
-    queryFn: async () => (await api.get<{ data: { base: string | null; units: { unit_id: number; code: string; ratio: number }[] } }>(`/api/price-list/items/${itemId}/units`)).data.data,
+    queryFn: async () => (await api.get<{ data: { base: string | null; units: { unit_id: number; code: string; ratio: number | null; mode?: 'FIXED' | 'VARIABLE' | 'UNKNOWN' }[] } }>(`/api/price-list/items/${itemId}/units`)).data.data,
   })
 }
 
@@ -157,7 +170,7 @@ export function usePriceReference(itemIds: number[], enabled = true) {
     queryKey: ['price-list', 'reference', ids],
     enabled: enabled && ids.length > 0,
     staleTime: 60_000,
-    queryFn: async () => (await api.get<{ data: Record<string, (PriceCell & { vendor_id: number; vendor: string | null })[]> }>('/api/price-list/reference', { params: { item_ids: ids } })).data.data,
+    queryFn: async () => (await api.get<{ data: Record<string, (PriceCell & { vendor_id: number; vendor: string | null; updates?: import('@/components/purchasing/LastUpdate').PriceUpdate[] })[]> }>('/api/price-list/reference', { params: { item_ids: ids } })).data.data,
   })
 }
 

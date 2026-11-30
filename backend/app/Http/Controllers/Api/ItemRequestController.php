@@ -14,6 +14,7 @@ use App\Services\ItemRequestProxyService;
 use App\Services\ItemRequestService;
 use App\Support\ItemRequestForms;
 use App\Support\Network\IpClassifier;
+use App\Support\RequestOrigin;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
@@ -44,7 +45,7 @@ class ItemRequestController extends Controller
         $request->whenFilled('date_to', fn ($v) => $query->whereDate('created_at', '<=', $v));
         $request->whenFilled('form_type', fn ($v) => $query->where('form_type', strtoupper((string) $v)));
         $request->whenFilled('urgency', fn ($v) => $query->where('urgency', strtoupper((string) $v)));
-        if ($s = $request->string('search')->trim()->value()) {
+        foreach (\App\Support\LooseSearch::words($request->string('search')->value()) as $s) {
             $query->where(fn ($q) => $q->where('number', 'like', "%{$s}%")->orWhere('requester_name', 'like', "%{$s}%")
                 ->orWhere('divisi', 'like', "%{$s}%")->orWhere('form_detail', 'like', "%{$s}%")
                 ->orWhereHas('lines', fn ($l) => $l->where('deskripsi_barang', 'like', "%{$s}%")->orWhere('deskripsi_peminta', 'like', "%{$s}%")->orWhere('kode_barang', 'like', "%{$s}%")));
@@ -54,6 +55,13 @@ class ItemRequestController extends Controller
         // (the requester list ignores the requester filter itself, so another one can be picked)
         $requesters = (clone $query)->whereNotNull('requester_name')->select('requester_name')->distinct()->orderBy('requester_name')->limit(300)->pluck('requester_name');
         $request->whenFilled('requester', fn ($v) => $query->where('requester_name', (string) $v));
+        // how many come from a Sales Order, from production, or are somebody's own (under the other filters)
+        $originCounts = [];
+        foreach (['NONE', ...array_keys(RequestOrigin::GROUPS)] as $group) {
+            RequestOrigin::filter($q = (clone $query)->reorder(), $group);
+            $originCounts[$group] = $q->count();
+        }
+        $request->whenFilled('origin', fn ($v) => RequestOrigin::filter($query, strtoupper((string) $v)));
         $byStatus = null;
         $request->whenFilled('status', function ($v) use ($query, &$byStatus) {
             $byStatus = (clone $query);
@@ -75,6 +83,7 @@ class ItemRequestController extends Controller
             ->orderByDesc('id');
         $counts = ($byStatus ?? (clone $query))->reorder()->select('status')->selectRaw('count(*) as n')->groupBy('status')->pluck('n', 'status');
         $page = $query->with('lines:id,item_request_id,deskripsi_barang,qty,approved_qty,fulfilled_qty,satuan,decision')->paginate(min((int) $request->integer('per_page', 20), 100));
+        RequestOrigin::load($page->items());
 
         return response()->json([
             'data' => collect($page->items())->map(fn (ItemRequest $r) => $this->present($r) + [
@@ -86,14 +95,15 @@ class ItemRequestController extends Controller
                 ]),
             ]),
             'meta' => ['page' => $page->currentPage(), 'per_page' => $page->perPage(), 'total' => $page->total(), 'last_page' => $page->lastPage(),
-                'status_counts' => (object) $counts->map(fn ($n) => (int) $n)->all(), 'requesters' => $requesters],
+                'status_counts' => (object) $counts->map(fn ($n) => (int) $n)->all(), 'requesters' => $requesters, 'origin_counts' => $originCounts],
         ]);
     }
 
     /** GET /api/item-request-forms — the forms (ATK, Maintenance General, …) and what each one asks. */
-    public function forms(): JsonResponse
+    public function forms(Request $request): JsonResponse
     {
-        return response()->json(['data' => ItemRequestForms::all()]);
+        // ?links=1: also the forms of a share link only (Sales Order)
+        return response()->json(['data' => ItemRequestForms::all($request->boolean('links'))]);
     }
 
     public function show(Request $request, ItemRequest $itemRequest): JsonResponse
@@ -134,7 +144,9 @@ class ItemRequestController extends Controller
             }
             $qty = round((float) $rows->sum('qty'), 2);
             $po = $l->ppb_id ? \Illuminate\Support\Facades\DB::table('purchase_order_items as i')->join('purchase_orders as o', 'o.id', '=', 'i.purchase_order_id')
-                ->where('i.approved_ppb_id', $l->ppb_id)->where('o.status', '!=', 'CANCELLED')->orderByDesc('o.id')->first(['o.id', 'o.number', 'o.status', 'i.qty', 'i.qty_received']) : null;
+                ->where('i.approved_ppb_id', $l->ppb_id)
+                // "Menunggu PO" is not a PO yet
+                ->whereNotIn('o.status', ['CANCELLED', \App\Services\PpbApprovalService::WAITING])->orderByDesc('o.id')->first(['o.id', 'o.number', 'o.status', 'i.qty', 'i.qty_received']) : null;
             $stage = match (true) {
                 $po && (float) $po->qty_received >= (float) $po->qty - 0.0001 => 'Diterima (RI)',
                 $po && (float) $po->qty_received > 0 => 'Diterima sebagian (RI)',
@@ -155,6 +167,10 @@ class ItemRequestController extends Controller
             // the requester's images, shown from the request to its end
             'images' => ItemRequestService::images($itemRequest->id),
             'processed_by_name' => $itemRequest->processor?->name,
+            // the customer and kind of its Delivery Order, when known already (a Sales Order)
+            'npbg_tipe' => $itemRequest->npbg_tipe, 'npbg_pelanggan' => $itemRequest->npbg_pelanggan,
+            // made for a Sales Order: how its goods reach the customer, what the warehouse goes by at the handover
+            'sale_delivery' => $this->saleDelivery($itemRequest),
             'timeline' => ItemRequestApprovalService::timeline($itemRequest),
             'approval_log' => $itemRequest->approvals->sortByDesc('id')->values()->map(fn ($a) => $this->step($a)),
             // what this user can do now: approve / reject this step, or the handover
@@ -235,6 +251,24 @@ class ItemRequestController extends Controller
      * same for every recommended item (its stock compared in the right unit). null ratio: the item has none
      * for that unit yet (the verification would refuse it), with why.
      */
+    /** @return array{so_id:int, number:string, customer:?string, address:?string, method:?string, method_text:?string, note:?string}|null */
+    private function saleDelivery(ItemRequest $r): ?array
+    {
+        if (! \App\Support\SchemaCache::hasTable('warehouse_gate_links')) {
+            return null;
+        }
+        $soId = \Illuminate\Support\Facades\DB::table('warehouse_gate_links')->where(['owner_type' => \App\Services\SalesOrderService::OWNER, 'item_request_id' => $r->id])->value('owner_id');
+        $so = $soId ? \App\Models\SalesOrder::find($soId) : null;
+        if (! $so) {
+            return null;
+        }
+        $ready = \App\Services\SalesOrderService::deliveryMethodReady();
+
+        return ['so_id' => $so->id, 'number' => $so->number, 'customer' => $so->customer_name, 'address' => $so->delivery_address,
+            'method' => $ready ? $so->delivery_method : null, 'method_text' => $ready ? \App\Services\SalesOrderService::deliveryText($so->delivery_method, null) : null,
+            'note' => $ready ? $so->delivery_note : null];
+    }
+
     private function askedUnit(ItemRequestLine $l, array $recs): array
     {
         if ($l->decision !== null) {
@@ -280,11 +314,12 @@ class ItemRequestController extends Controller
     public function store(Request $request): JsonResponse
     {
         $data = $request->validate([
-            'form_type' => ['nullable', Rule::in(array_keys(ItemRequestForms::TYPES))],
+            'form_type' => ['nullable', Rule::in(ItemRequestForms::requestTypes())],
             'form_detail' => ['nullable', 'string', 'max:200'],
             'divisi' => ['nullable', 'string', 'max:100'],
             'contact' => ['nullable', 'string', 'max:50'],
-            'needed_date' => ['nullable', 'date'],
+            // when it is needed: always asked (the warehouse and purchasing plan by it)
+            'needed_date' => ['required', 'date'],
             'note' => ['nullable', 'string', 'max:2000'],
             'lines' => ['required', 'array', 'min:1', 'max:50'],
             'lines.*.item_id' => ['nullable', 'integer', 'exists:items,id'],
@@ -369,6 +404,10 @@ class ItemRequestController extends Controller
         if (! in_array($itemRequest->status, ['MENUNGGU', 'DIPROSES', 'PERLU_PERBAIKAN'], true) || $line->decision !== null) {
             abort(422, 'Barang ini sudah diverifikasi.');
         }
+        // asked by a document (a Sales / production order): its item is not swapped
+        if (($origin = RequestOrigin::of($itemRequest)) && $line->item_id && (int) $line->item_id !== (int) $data['item_id']) {
+            abort(422, ItemRequestService::fixedItem($origin, $line));
+        }
         $item = \App\Models\Item::with('unit:id,code')->findOrFail($data['item_id']);
         abort_unless($item->is_active, 422, "{$item->description} nonaktif di Master Produk, aktifkan atau pilih barang lain.");
         $line->matchTo($item)->save();
@@ -411,6 +450,7 @@ class ItemRequestController extends Controller
         $counts = $statuses ? ItemRequest::whereIn('status', $statuses)->selectRaw('status, count(*) as n')->groupBy('status')->pluck('n', 'status') : collect();
 
         $rows = $query->get();
+        RequestOrigin::load($rows);
         // the NPBG of a request waiting for its serah terima, with its lines (for the handover dialog)
         $openOf = function (ItemRequest $r): array {
             $names = $r->lines->mapWithKeys(fn ($l) => [$l->id => [$l->deskripsi_barang, $l->satuan, $l->kode_barang]]);
@@ -734,19 +774,13 @@ class ItemRequestController extends Controller
     }
 
     /**
-     * Where the request came from, in words: a Manufacturing / Disassembly Order (its warehouse door), typed by the
+     * Where the request came from, in words: a Sales / Manufacturing / Disassembly Order (its warehouse door), typed by the
      * warehouse admin for someone else, sent through a form link, or made in the app by the requester.
      */
     public static function sourceLabel(ItemRequest $r): string
     {
-        if (\Illuminate\Support\Facades\Schema::hasTable('warehouse_gate_links')) {
-            $gate = \Illuminate\Support\Facades\DB::table('warehouse_gate_links')->where('item_request_id', $r->id)->first(['owner_type', 'owner_id']);
-            if ($gate) {
-                [$table, $label] = $gate->owner_type === 'MO' ? ['mrp_productions', 'Manufacturing Order'] : ['disassembly_orders', 'Disassembly Order'];
-                $number = \Illuminate\Support\Facades\DB::table($table)->where('id', $gate->owner_id)->value('number');
-
-                return trim("{$label} ".($number ?? "#{$gate->owner_id}"));
-            }
+        if ($origin = RequestOrigin::of($r)) {
+            return "{$origin['label']} {$origin['number']}";
         }
         if ($r->entered_by && (int) $r->entered_by !== (int) $r->requester_id) {
             return 'Made by '.(\App\Models\User::whereKey($r->entered_by)->value('name') ?? 'warehouse admin').' for the requester';
@@ -769,6 +803,8 @@ class ItemRequestController extends Controller
             'requester_id' => $r->requester_id, 'requester_name' => $r->requester_name, 'requester_contact' => $r->requester_contact,
             'entered_by_name' => $r->entered_by ? \App\Models\User::whereKey($r->entered_by)->value('name') : null,
             'source_label' => self::sourceLabel($r),
+            // the document it was made for (a Sales / Manufacturing / Disassembly Order); null = the requester's own
+            'origin' => RequestOrigin::of($r),
             // where the request came from (office network or not) — IpClassifier
             'requester_location' => $r->requester_location ? IpClassifier::label($r->requester_location) : null,
             'divisi' => $r->divisi,

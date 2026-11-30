@@ -8,10 +8,12 @@ use App\Models\MrpBom;
 use App\Models\MrpProduction;
 use App\Models\MrpProductionComponent;
 use App\Models\MrpProductionEntry;
+use App\Models\MrpProductionLeftover;
 use App\Models\Unit;
 use App\Models\User;
 use App\Models\Warehouse;
 use App\Services\DocumentNumberService;
+use App\Services\PpbApprovalService;
 use App\Services\Inventory\StockLedgerService;
 use App\Services\UomConverter;
 use Illuminate\Support\Carbon;
@@ -23,8 +25,10 @@ use Illuminate\Validation\ValidationException;
 /**
  * Manufacturing Order.
  *
- *   DRAFT        editable; BoM copied into the MO's components (later BoM changes never reach it)
- *   CONFIRMED    plan locked; the components are asked from the warehouse with an Item Request
+ *   DRAFT        editable; BoM copied into the MO's components (later BoM changes never reach it), or no BoM at all
+ *                (its materials are typed in); materials may be added by hand to either
+ *   WAITING      sent to approval: Manager, then Direktur (ApprovesOrders)
+ *   CONFIRMED    approved, plan locked; the components are asked from the warehouse with an Item Request
  *   IN_PROGRESS  consumption / output / scrap are recorded — no stock moves
  *   TO_CLOSE     production physically finished, waiting for validation
  *   DONE         validated: what was consumed / scrapped was really handed over by the warehouse (Item Request →
@@ -37,9 +41,12 @@ use Illuminate\Validation\ValidationException;
  */
 class ProductionService
 {
+    use ApprovesOrders;
+
     /** from => allowed next statuses (validated on every transition) */
     public const TRANSITIONS = [
-        'DRAFT' => ['CONFIRMED', 'CANCELLED'],
+        'DRAFT' => ['WAITING', 'CANCELLED'],
+        'WAITING' => ['CONFIRMED', 'DRAFT', 'CANCELLED'],
         'CONFIRMED' => ['IN_PROGRESS', 'CANCELLED'],
         'IN_PROGRESS' => ['TO_CLOSE', 'CANCELLED'],
         'TO_CLOSE' => ['DONE', 'IN_PROGRESS', 'CANCELLED'],
@@ -57,20 +64,23 @@ class ProductionService
     // ------------------------------------------------------------------ draft
 
     /**
-     * @param  array{bom_id?:?int, item_id?:?int, planned_qty:mixed, planned_start?:?string, planned_finish?:?string,
-     *               responsible_id?:?int, priority?:?string, notes?:?string}  $data
+     * @param  array{bom_id?:?int, item_id?:?int, without_bom?:bool, components?:list<array{item_id:int, qty:mixed}>, planned_qty:mixed,
+     *               planned_start?:?string, planned_finish?:?string, responsible_id?:?int, priority?:?string, notes?:?string}  $data
      */
     public function create(User $user, array $data): MrpProduction
     {
-        $bom = $this->bomFor($data);
+        $bom = $this->orderBom($data);
+        $product = $bom?->item ?? app(BomService::class)->product((int) ($data['item_id'] ?? 0));
+        $manual = ! empty($data['components']) ? app(BomService::class)->lines($product, $data['components']) : [];
+        // the leftovers estimated when the MO is made (an MO without a BoM has none of its own)
+        $estimated = ! empty($data['leftovers']) ? app(BomService::class)->leftovers($product, $data['leftovers']) : [];
         $qty = MrpQty::positive($data['planned_qty'] ?? null, 'planned_qty', 2, 'Jumlah rencana produksi');
         $this->assertDates($data['planned_start'] ?? null, $data['planned_finish'] ?? null);
 
-        return DB::transaction(function () use ($user, $data, $bom, $qty) {
-            $product = $bom->item;
+        return DB::transaction(function () use ($user, $data, $bom, $product, $manual, $qty, $estimated) {
             $mo = MrpProduction::create([
                 'number' => $this->numbers->nextShort('MO'),
-                'mrp_bom_id' => $bom->id, 'bom_code' => $bom->code, 'bom_revision' => $bom->revision,
+                'mrp_bom_id' => $bom?->id, 'bom_code' => $bom?->code, 'bom_revision' => $bom?->revision,
                 'item_id' => $product->id, 'product_code' => $product->code, 'product_name' => $product->description,
                 'base_unit' => Unit::whereKey($product->unit_id)->value('code'),
                 'planned_qty' => $qty,
@@ -80,8 +90,21 @@ class ProductionService
                 'notes' => $this->text($data['notes'] ?? null),
                 'status' => 'DRAFT', 'created_by' => $user->id,
             ]);
-            $this->snapshotComponents($mo, $bom, $qty);
-            MrpLog::write($mo, 'CREATED', $user, null, 'DRAFT', "BoM {$bom->code} revisi {$bom->revision} · rencana ".MrpQty::show($qty).' '.$mo->base_unit);
+            if ($bom) {
+                $this->snapshotComponents($mo, $bom, $qty);
+                $this->snapshotLeftovers($mo, $bom, $qty);
+            }
+            foreach ($manual as $line) {
+                $this->addManual($mo, $line);
+            }
+            foreach ($estimated as $i => $l) {
+                $item = Item::find($l['item_id']);
+                MrpProductionLeftover::updateOrCreate(['mrp_production_id' => $mo->id, 'item_id' => $l['item_id']], [
+                    'product_code' => $item?->code, 'description' => $item?->description, 'base_unit' => $l['base_unit'],
+                    'qty_per_unit' => 0, 'planned_qty' => 0, 'qty' => UomConverter::roundDec($l['qty'], 2), 'note' => $l['note'], 'sort' => 100 + $i, 'updated_by' => $user->id,
+                ]);
+            }
+            MrpLog::write($mo, 'CREATED', $user, null, 'DRAFT', ($bom ? "BoM {$bom->code} revisi {$bom->revision}" : 'Tanpa BoM').' · rencana '.MrpQty::show($qty).' '.$mo->base_unit);
 
             return $mo->refresh();
         });
@@ -93,27 +116,29 @@ class ProductionService
         return DB::transaction(function () use ($mo, $user, $data) {
             $mo = $this->locked($mo, ['DRAFT'], 'Hanya MO draft yang bisa diubah.');
             $bom = isset($data['bom_id']) && (int) $data['bom_id'] !== $mo->mrp_bom_id ? $this->bomFor(['bom_id' => $data['bom_id']]) : $mo->bom;
-            if ((int) $bom->item_id !== (int) $mo->item_id) {
+            if ($bom && (int) $bom->item_id !== (int) $mo->item_id) {
                 throw ValidationException::withMessages(['bom_id' => 'BoM itu untuk produk lain. Buat MO baru untuk produk berbeda.']);
             }
             $qty = array_key_exists('planned_qty', $data) ? MrpQty::positive($data['planned_qty'], 'planned_qty', 2, 'Jumlah rencana produksi') : MrpQty::dec($mo->planned_qty);
             $start = array_key_exists('planned_start', $data) ? $data['planned_start'] : $mo->planned_start?->toDateString();
             $finish = array_key_exists('planned_finish', $data) ? $data['planned_finish'] : $mo->planned_finish?->toDateString();
             $this->assertDates($start, $finish);
-            $replan = $bom->id !== $mo->mrp_bom_id || MrpQty::cmp($qty, $mo->planned_qty) !== 0;
+            // only the BoM's lines follow the quantity; materials added by hand keep their own total
+            $replan = $bom && ((int) $bom->id !== (int) $mo->mrp_bom_id || MrpQty::cmp($qty, $mo->planned_qty) !== 0);
             if ($replan && $bom->status !== 'ACTIVE') {
                 throw ValidationException::withMessages(['bom_id' => "BoM {$bom->code} revisi {$bom->revision} sudah tidak aktif. Pilih revisi yang aktif untuk menghitung ulang komponen."]);
             }
             $mo->update([
-                'mrp_bom_id' => $bom->id, 'bom_code' => $bom->code, 'bom_revision' => $bom->revision,
+                'mrp_bom_id' => $bom?->id, 'bom_code' => $bom?->code, 'bom_revision' => $bom?->revision,
                 'planned_qty' => $qty, 'planned_start' => $start, 'planned_finish' => $finish,
                 'responsible_id' => array_key_exists('responsible_id', $data) ? ($data['responsible_id'] ?? $user->id) : $mo->responsible_id,
                 'priority' => $data['priority'] ?? $mo->priority,
                 'notes' => array_key_exists('notes', $data) ? $this->text($data['notes']) : $mo->notes,
             ]);
             if ($replan) {
-                $mo->components()->delete();
+                $mo->components()->where('qty_per_unit', '>', 0)->delete();
                 $this->snapshotComponents($mo, $bom, $qty);
+                $this->snapshotLeftovers($mo, $bom, $qty, true);
             }
             MrpLog::write($mo, 'UPDATED', $user, null, null, $replan ? 'Komponen dihitung ulang: BoM '.$bom->code.' revisi '.$bom->revision.' × '.MrpQty::show($qty) : null);
 
@@ -123,17 +148,24 @@ class ProductionService
 
     // ------------------------------------------------------------------ transitions
 
-    /** Draft → Confirmed: the plan is locked and each component's free stock is held for this MO (as much as there is). */
-    public function confirm(MrpProduction $mo, User $user): MrpProduction
+    /** Draft → sent to approval (Manager, then Direktur); the plan is locked. It is confirmed when the Direktur approves. */
+    public function confirm(MrpProduction $mo, User $user, ?string $note = null): MrpProduction
     {
-        return DB::transaction(function () use ($mo, $user) {
-            $mo = $this->locked($mo, ['DRAFT'], 'MO ini sudah dikonfirmasi.');
+        $said = $this->text($note, 500);
+
+        return DB::transaction(function () use ($mo, $user, $said) {
+            $mo = $this->locked($mo, ['DRAFT'], 'MO ini sudah diajukan atau dikonfirmasi.');
             if ($mo->bom?->status === 'ARCHIVED') {
                 // the MO keeps its own copy, but the user should know the BoM moved on
                 $note = "Perhatian: BoM {$mo->bom_code} revisi {$mo->bom_revision} sudah diarsipkan; MO memakai salinan komponennya sendiri.";
             }
             if ($mo->components()->count() === 0) {
-                throw ValidationException::withMessages(['components' => 'MO tidak punya komponen.']);
+                throw ValidationException::withMessages(['components' => 'MO tidak punya komponen. Tambahkan material dulu.']);
+            }
+            if (self::approvalReady()) {
+                $this->submitToApproval($mo, $user, implode(' · ', array_filter([$said, $note ?? null])) ?: null);
+
+                return $mo->refresh();
             }
             $mo->update(['status' => 'CONFIRMED', 'confirmed_at' => now(), 'confirmed_by' => $user->id]);
             MrpLog::write($mo, 'CONFIRMED', $user, 'DRAFT', 'CONFIRMED', $note ?? null);
@@ -144,7 +176,23 @@ class ProductionService
 
     public function start(MrpProduction $mo, User $user): MrpProduction
     {
-        return $this->move($mo, $user, 'CONFIRMED', 'IN_PROGRESS', 'STARTED', fn () => ['started_at' => now(), 'started_by' => $user->id]);
+        // nobody works on goods the warehouse has not handed over: every component first comes with its Delivery Order
+        return $this->move($mo, $user, 'CONFIRMED', 'IN_PROGRESS', 'STARTED', function (MrpProduction $mo) use ($user) {
+            $issued = $this->gate->issued('MO', $mo->id);
+            $missing = [];
+            foreach ($mo->components()->orderBy('sort')->get() as $c) {
+                $need = MrpQty::ceil2($c->required_qty);
+                $got = $issued[(int) $c->item_id] ?? '0';
+                if (MrpQty::cmp($need, '0') > 0 && MrpQty::cmp($need, $got) > 0) {
+                    $missing[] = "{$c->product_code}: perlu ".MrpQty::show($need).', diserahkan '.MrpQty::show($got).' '.$c->base_unit;
+                }
+            }
+            if ($missing !== []) {
+                throw ValidationException::withMessages(['warehouse' => 'Produksi belum bisa dimulai: komponen belum diserahkan gudang. Minta lewat Item Request (Request components) dan tunggu handover Delivery Order. Belum diserahkan: '.implode('; ', $missing).'.']);
+            }
+
+            return ['started_at' => now(), 'started_by' => $user->id];
+        });
     }
 
     /** In Progress → To Close: physically finished; needs a recorded result (good output, or the product scrapped). */
@@ -193,8 +241,17 @@ class ProductionService
             if (MrpQty::cmp($output, $in) > 0) {
                 $missing[] = "{$mo->product_code}: hasil ".MrpQty::show($output).', diterima lewat Receipt '.MrpQty::show($in).' '.$mo->base_unit;
             }
+            // 3. every leftover went back to the warehouse with a Receipt, as it is on the MO
+            if (MrpBom::leftoversReady()) {
+                foreach ($mo->leftovers()->get() as $l) {
+                    $got = MrpQty::sub($received[(int) $l->item_id] ?? '0', (int) $l->item_id === (int) $mo->item_id ? $output : '0', 2);
+                    if (MrpQty::cmp($l->qty, '0') > 0 && MrpQty::cmp($l->qty, $got) > 0) {
+                        $missing[] = "sisa {$l->product_code}: ".MrpQty::show($l->qty).', diterima lewat Receipt '.MrpQty::show(MrpQty::max('0', $got)).' '.$l->base_unit;
+                    }
+                }
+            }
             if ($missing !== []) {
-                throw ValidationException::withMessages(['warehouse' => 'Barang harus lewat gudang: komponen diminta dengan Item Request dan diserahkan lewat Delivery Order, hasil diterima lewat Receipt. Belum lengkap: '.implode('; ', $missing).'.']);
+                throw ValidationException::withMessages(['warehouse' => 'Barang harus lewat gudang: komponen diminta dengan Item Request dan diserahkan lewat Delivery Order, hasil dan sisa material diterima lewat Receipt. Belum lengkap: '.implode('; ', $missing).'.']);
             }
             // components still held by an MO confirmed before the rule
             foreach ($mo->components()->get() as $c) {
@@ -233,7 +290,7 @@ class ProductionService
         if (! in_array($mo->status, ['IN_PROGRESS', 'TO_CLOSE'], true)) {
             throw ValidationException::withMessages(['status' => 'Receipt dihubungkan saat MO In Progress atau To Close.']);
         }
-        $this->gate->linkReceipt('MO', $mo->id, $user, $noRi, [(int) $mo->item_id], $mo->created_at);
+        $this->gate->linkReceipt('MO', $mo->id, $user, $noRi, [(int) $mo->item_id, ...$this->leftoverItems($mo)], $mo->created_at);
         MrpLog::write($mo, 'RECEIPT_LINKED', $user, null, null, "Receipt {$noRi}");
 
         return $mo->refresh();
@@ -254,7 +311,7 @@ class ProductionService
     public function cancel(MrpProduction $mo, User $user, ?string $reason): MrpProduction
     {
         return DB::transaction(function () use ($mo, $user, $reason) {
-            $mo = $this->locked($mo, ['DRAFT', 'CONFIRMED', 'IN_PROGRESS', 'TO_CLOSE'],
+            $mo = $this->locked($mo, ['DRAFT', 'WAITING', 'CONFIRMED', 'IN_PROGRESS', 'TO_CLOSE'],
                 $mo->status === 'DONE' ? 'MO yang sudah Done tidak dibatalkan — gunakan Reverse.' : 'MO ini sudah dibatalkan.');
             $reason = $this->text($reason, 255);
             if ($mo->status !== 'DRAFT' && $reason === null) {
@@ -339,6 +396,94 @@ class ProductionService
 
             return $mo->refresh();
         });
+    }
+
+    // ------------------------------------------------------------------ materials added by hand
+
+    /**
+     * Add a material to the MO (with or without a BoM), or change the total of one added by hand. Draft: whoever may edit
+     * the MO; once approved: mrp.confirm, and the warehouse still hands it over only through an approved Item Request.
+     *
+     * @param  array{item_id:mixed, qty:mixed, note?:?string}  $data  qty = the MO's total, in the item's Base UOM
+     */
+    public function addComponent(MrpProduction $mo, User $user, array $data): MrpProduction
+    {
+        return DB::transaction(function () use ($mo, $user, $data) {
+            $mo = $this->lockedForMaterials($mo, $user);
+            [$line] = app(BomService::class)->lines(Item::findOrFail($mo->item_id), [['item_id' => $data['item_id'] ?? 0, 'qty' => $data['qty'] ?? null]]);
+            $code = Item::whereKey($line['item_id'])->value('code');
+            $note = $this->text($data['note'] ?? null, 255);
+            $have = $mo->components()->where('item_id', $line['item_id'])->first();
+            if ($have && ! $have->isManual() && ! $have->is_extra) {
+                throw ValidationException::withMessages(['item_id' => "{$code} sudah ada di BoM MO ini."]);
+            }
+            if ($have) {
+                $used = MrpQty::add($this->recorded($mo, 'CONSUME', $line['item_id']), $this->recorded($mo, 'SCRAP', $line['item_id']));
+                if (MrpQty::cmp($line['qty'], $used) < 0) {
+                    throw ValidationException::withMessages(['qty' => "{$code} sudah tercatat terpakai ".MrpQty::show($used).' '.$have->base_unit.'.']);
+                }
+                $before = $have->required_qty;
+                $have->update(['required_qty' => $line['qty'], 'is_extra' => false]);
+                MrpLog::write($mo, 'COMPONENT_CHANGED', $user, null, null, "{$code} ".MrpQty::show($before).' → '.MrpQty::show($line['qty'])." {$have->base_unit}".($note ? " · {$note}" : ''));
+            } else {
+                $c = $this->addManual($mo, $line);
+                MrpLog::write($mo, 'COMPONENT_ADDED', $user, null, null, "{$code} ".MrpQty::show($line['qty'])." {$c->base_unit}".($note ? " · {$note}" : ''));
+            }
+
+            return $mo->refresh();
+        });
+    }
+
+    /** Take out a material added by hand, while nothing was asked from the warehouse or recorded for it. */
+    public function removeComponent(MrpProduction $mo, MrpProductionComponent $component, User $user): MrpProduction
+    {
+        return DB::transaction(function () use ($mo, $component, $user) {
+            $mo = $this->lockedForMaterials($mo, $user);
+            if (! $component->isManual()) {
+                throw ValidationException::withMessages(['component' => 'Komponen dari BoM tidak bisa dihapus dari MO.']);
+            }
+            if (MrpQty::cmp($this->gate->requested('MO', $mo->id)[(int) $component->item_id] ?? '0', '0') > 0
+                || $mo->entries()->whereNull('voided_at')->where('item_id', $component->item_id)->exists()) {
+                throw ValidationException::withMessages(['component' => "{$component->product_code} sudah diminta ke gudang atau sudah tercatat pemakaiannya."]);
+            }
+            MrpLog::write($mo, 'COMPONENT_REMOVED', $user, null, null, "{$component->product_code} ".MrpQty::show($component->required_qty)." {$component->base_unit}");
+            $component->delete();
+
+            return $mo->refresh();
+        });
+    }
+
+    private function lockedForMaterials(MrpProduction $mo, User $user): MrpProduction
+    {
+        $mo = $this->locked($mo, ['DRAFT', 'CONFIRMED', 'IN_PROGRESS'], $mo->status === 'WAITING'
+            ? 'MO sedang menunggu approval: material tidak bisa diubah sampai disetujui atau dikembalikan.' : 'Material hanya bisa diubah selama MO belum selesai.');
+        abort_if($mo->status !== 'DRAFT' && ! $user->hasPermission('mrp.confirm'), 403, 'Setelah MO disetujui, material hanya bisa diubah pemegang izin konfirmasi.');
+
+        return $mo;
+    }
+
+    /** @param  array{item_id:int, qty:string, base_unit:?string}  $line */
+    private function addManual(MrpProduction $mo, array $line): MrpProductionComponent
+    {
+        $item = Item::findOrFail($line['item_id']);
+        if ($mo->components()->where('item_id', $item->id)->exists()) {
+            throw ValidationException::withMessages(['components' => "{$item->code} sudah ada di BoM MO ini."]);
+        }
+
+        return $mo->components()->create([
+            'item_id' => $item->id, 'product_code' => $item->code, 'description' => $item->description, 'base_unit' => $line['base_unit'],
+            'qty_per_unit' => 0, 'required_qty' => $line['qty'], 'reserved_qty' => 0, 'is_extra' => false, 'sort' => (int) $mo->components()->max('sort') + 1,
+        ]);
+    }
+
+    public static function approvalModule(): string
+    {
+        return 'mrp';
+    }
+
+    private function logStep(\Illuminate\Database\Eloquent\Model $order, string $action, User $user, ?string $from, ?string $to, ?string $note): void
+    {
+        MrpLog::write($order, $action, $user, $from, $to, $note);
     }
 
     // ------------------------------------------------------------------ entries
@@ -446,6 +591,16 @@ class ProductionService
                 }
             }
 
+            // a component is used / scrapped only out of what the warehouse handed over (Delivery Order)
+            if ($kind === 'CONSUME' || ($kind === 'SCRAP' && $itemId !== (int) $mo->item_id)) {
+                $got = $this->gate->issued('MO', $mo->id)[$itemId] ?? '0';
+                $after = MrpQty::add(MrpQty::add($this->recorded($mo, 'CONSUME', $itemId), $this->recorded($mo, 'SCRAP', $itemId), 2), $baseQty, 2);
+                if (MrpQty::cmp($after, $got) > 0) {
+                    throw ValidationException::withMessages(['qty' => "{$item->code} baru diserahkan gudang ".MrpQty::show($got)." {$base->code}; pemakaian + scrap menjadi "
+                        .MrpQty::show($after)." {$base->code}. Barang harus di-handover dulu lewat Delivery Order".($planned && ! $planned->is_extra ? '.' : ' (tambahkan dulu lewat Add material, lalu Request components).')]);
+                }
+            }
+
             $entry = $mo->entries()->create([
                 'kind' => $kind, 'item_id' => $item->id, 'component_id' => $component?->id,
                 'qty' => $qty, 'unit' => $unit->code, 'unit_ratio' => $ratio, 'base_qty' => $baseQty, 'base_unit' => $base->code,
@@ -493,10 +648,10 @@ class ProductionService
         $components = $mo->components()->get();
         $ids = $components->pluck('item_id')->all();
         $inv = Inventory::whereIn('item_id', $ids)->groupBy('item_id')
-            ->selectRaw('item_id, SUM(actual_qty) actual, SUM(reserved_qty) reserved, MAX(stock_known) known')->get()->keyBy('item_id');
+            ->selectRaw('item_id, SUM(actual_qty) actual, SUM(reserved_qty) reserved, MAX(CASE WHEN stock_known THEN 1 ELSE 0 END) known')->get()->keyBy('item_id');
         $items = Item::whereIn('id', $ids)->get(['id', 'accurate_qty_onhand', 'accurate_synced_at', 'manage_sn'])->keyBy('id');
         $entries = $mo->entries()->whereNull('voided_at')->get();
-        $open = in_array($mo->status, ['DRAFT', 'CONFIRMED', 'IN_PROGRESS', 'TO_CLOSE'], true);
+        $open = in_array($mo->status, ['DRAFT', 'WAITING', 'CONFIRMED', 'IN_PROGRESS', 'TO_CLOSE'], true);
         $issued = $this->gate->issued('MO', $mo->id);
         $asked = $this->gate->requested('MO', $mo->id);
 
@@ -521,7 +676,7 @@ class ProductionService
                 'on_hand' => MrpQty::num($actual), 'reserved_for_mo' => MrpQty::num($mine), 'reserved_other' => MrpQty::num(MrpQty::sub($reservedAll, $mine)),
                 'free' => MrpQty::num($free), 'available_for_mo' => MrpQty::num($usable),
                 'consumed' => MrpQty::num($consumed), 'scrapped' => MrpQty::num($scrapped),
-                'shortage' => MrpQty::num($shortage), 'is_extra' => $c->is_extra,
+                'shortage' => MrpQty::num($shortage), 'is_extra' => $c->is_extra, 'is_manual' => $c->isManual(),
                 'issued' => MrpQty::num($got), 'requested' => MrpQty::num($asked[(int) $c->item_id] ?? '0'),
                 'stock_known' => $known,
                 'status' => ! $open ? 'CLOSED' : (! $known ? 'UNKNOWN' : (MrpQty::cmp($shortage, '0') > 0 ? (MrpQty::cmp($usable, '0') > 0 ? 'PARTIAL' : 'SHORT') : 'OK')),
@@ -532,18 +687,63 @@ class ProductionService
     }
 
     /**
+     * Where the components being bought are: asked for this MO (its shortage), or in somebody else's open Draft Purchase
+     * Request. `open` = not arrived yet.
+     *
+     * @return list<array{item_id:int, code:?string, qty:float, unit:?string, stage:string, open:bool, mine:bool, draft_id:int, draft_number:string, ppb_id:?int, no_ppb:?string, po_id:?int, po_number:?string}>
+     */
+    public function purchases(MrpProduction $mo): array
+    {
+        $mine = "Kekurangan untuk {$mo->number}:";
+        $rows = DB::table('ppb_draft_lines as l')->join('ppb_drafts as d', 'd.id', '=', 'l.ppb_draft_id')->leftJoin('ppb as p', 'p.id', '=', 'l.ppb_id')
+            ->whereIn('l.item_id', $mo->components()->pluck('item_id'))->where('d.status', '!=', 'DIBATALKAN')
+            ->where(fn ($q) => $q->where('l.basis', 'like', "{$mine}%")->orWhere(fn ($o) => $o->where('d.status', 'DRAFT')->whereNull('l.ppb_id')))
+            ->orderBy('l.id')->get(['l.item_id', 'l.kode_barang', 'l.qty', 'l.satuan', 'l.basis', 'l.ppb_id', 'd.id as draft_id', 'd.number', 'p.no_ppb']);
+        $approval = PpbApprovalService::statusFor($rows->pluck('no_ppb')->filter());
+
+        return $rows->map(function ($r) use ($mine, $approval) {
+            $po = $r->ppb_id ? DB::table('purchase_order_items as i')->join('purchase_orders as o', 'o.id', '=', 'i.purchase_order_id')->where('i.approved_ppb_id', $r->ppb_id)
+                ->whereNotIn('o.status', ['CANCELLED', PpbApprovalService::WAITING])->orderByDesc('o.id')->first(['o.id', 'o.number', 'o.status', 'i.qty', 'i.qty_received']) : null;
+            $stage = match (true) {
+                $po && (float) $po->qty_received >= (float) $po->qty - 0.0001 => 'Diterima (RI)',
+                $po && (float) $po->qty_received > 0 => 'Diterima sebagian (RI)',
+                $po && $po->status === 'DIBELI' => 'Sudah dibeli, menunggu RI',
+                $po && in_array($po->status, ['APPROVED', 'SENT'], true) => 'PO dikirim, menunggu RI',
+                (bool) $po => 'PO menunggu approval',
+                (bool) $r->ppb_id => 'PPB '.(['MENUNGGU' => 'menunggu Manajer', 'MENUNGGU_DIREKTUR' => 'menunggu Direktur', 'DISETUJUI' => 'disetujui, menunggu PO', 'DITOLAK' => 'ditolak'][$approval[$r->no_ppb]['status'] ?? ''] ?? 'diajukan'),
+                default => 'Draft PPB',
+            };
+
+            return ['item_id' => (int) $r->item_id, 'code' => $r->kode_barang, 'qty' => (float) $r->qty, 'unit' => $r->satuan, 'stage' => $stage,
+                'open' => ! in_array($stage, ['Diterima (RI)', 'PPB ditolak'], true), 'mine' => str_starts_with((string) $r->basis, $mine),
+                'draft_id' => (int) $r->draft_id, 'draft_number' => $r->number, 'ppb_id' => $r->ppb_id ? (int) $r->ppb_id : null, 'no_ppb' => $r->no_ppb,
+                'po_id' => $po?->id, 'po_number' => $po?->number];
+        })->all();
+    }
+
+    /**
      * The shortage goes to the normal purchasing flow: one Draft Purchase Request (PpbDraftService::restock), then
      * Purchase Request approval → PO → Receipt as usual. Nothing is added to stock here.
      */
     public function requestShortage(MrpProduction $mo, User $user): \App\Models\PpbDraft
     {
-        if (! in_array($mo->status, ['DRAFT', 'CONFIRMED', 'IN_PROGRESS'], true)) {
+        if (! in_array($mo->status, ['DRAFT', 'WAITING', 'CONFIRMED', 'IN_PROGRESS'], true)) {
             throw ValidationException::withMessages(['status' => 'Kekurangan hanya bisa diajukan untuk MO yang masih berjalan.']);
         }
-        $picked = collect($this->availability($mo))->filter(fn ($r) => $r['shortage'] > 0)
-            ->map(fn ($r) => ['item_id' => $r['item_id'], 'qty' => (float) MrpQty::ceil2($r['shortage'])])->values()->all();
-        if ($picked === []) {
+        $short = collect($this->availability($mo))->filter(fn ($r) => $r['shortage'] > 0);
+        if ($short->isEmpty()) {
             throw ValidationException::withMessages(['components' => 'Tidak ada komponen yang kurang.']);
+        }
+        // what is being bought for this MO already, or waits in any open draft, is not asked twice
+        $bought = collect($this->purchases($mo))->where('open', true)->groupBy('item_id');
+        $picked = $short->map(function ($r) use ($bought) {
+            $rows = $bought->get($r['item_id'], collect());
+
+            return ['item_id' => $r['item_id'], 'qty' => $rows->contains('stage', 'Draft PPB') ? 0.0 : round((float) MrpQty::ceil2($r['shortage']) - (float) $rows->sum('qty'), 2)];
+        })->filter(fn ($r) => $r['qty'] > 0)->values()->all();
+        if ($picked === []) {
+            throw ValidationException::withMessages(['components' => 'Kekurangannya sudah diajukan: '.$short->map(fn ($r) => $r['code'].' di '.$bought->get($r['item_id'], collect())
+                ->map(fn ($b) => $b['po_number'] ?? $b['no_ppb'] ?? "Draft Purchase Request {$b['draft_number']}")->unique()->implode(', '))->implode('; ').'.']);
         }
         $draft = app(\App\Services\PpbDraftService::class)->restock($user, $picked);
         $draft->update(['keterangan' => "Kekurangan komponen {$mo->number} ({$mo->product_code})"]);
@@ -556,6 +756,17 @@ class ProductionService
     }
 
     // ------------------------------------------------------------------ internals
+
+    /** The BoM of a new MO, or null for one made without a BoM. */
+    private function orderBom(array $data): ?MrpBom
+    {
+        if (empty($data['without_bom'])) {
+            return $this->bomFor($data);
+        }
+        abort_unless(self::approvalReady(), 409, 'Migrasi produksi tanpa BoM belum dijalankan.');
+
+        return null;
+    }
 
     private function bomFor(array $data): MrpBom
     {
@@ -572,15 +783,114 @@ class ProductionService
         return $bom;
     }
 
+    /**
+     * The BoM's leftovers for $qty products. Again (a new quantity or BoM): the BoM's rows are worked out again, one
+     * changed on the MO keeps what was set; one added on the MO stays.
+     */
+    private function snapshotLeftovers(MrpProduction $mo, MrpBom $bom, string $qty, bool $again = false): void
+    {
+        if (! MrpBom::leftoversReady()) {
+            return;
+        }
+        $rows = $bom->leftovers()->with('item:id,code,description,unit_id')->get();
+        $units = Unit::whereIn('id', $rows->pluck('item.unit_id')->filter()->all())->pluck('code', 'id');
+        $have = $mo->leftovers()->get()->keyBy('item_id');
+        if ($again) {
+            // a BoM row not changed on the MO follows the BoM; one no longer in the BoM goes
+            $mo->leftovers()->where('qty_per_unit', '>', 0)->whereColumn('qty', 'planned_qty')->whereNotIn('item_id', $rows->pluck('item_id'))->delete();
+        }
+        foreach ($rows as $i => $l) {
+            [$per, $planned] = $bom->need($l->qty, $qty);
+            $old = $have->get($l->item_id);
+            $kept = $old && MrpQty::cmp($old->qty, $old->planned_qty) !== 0; // changed on the MO: what was set stays
+            MrpProductionLeftover::updateOrCreate(['mrp_production_id' => $mo->id, 'item_id' => $l->item_id], [
+                'product_code' => $l->item?->code, 'description' => $l->item?->description, 'base_unit' => $units[$l->item?->unit_id] ?? $l->base_unit,
+                'qty_per_unit' => $per, 'planned_qty' => $planned, 'qty' => $kept ? $old->qty : $planned, 'note' => $old->note ?? $l->note, 'sort' => $i,
+            ]);
+        }
+    }
+
+    /** @return list<int> the items an MO's leftovers are */
+    private function leftoverItems(MrpProduction $mo): array
+    {
+        return MrpBom::leftoversReady() ? $mo->leftovers()->pluck('item_id')->map(fn ($v) => (int) $v)->all() : [];
+    }
+
+    /**
+     * Leftover material of an MO, as it really is: one of the BoM changed, or one added (qty), until the MO is done.
+     *
+     * @param  array{item_id:int, qty:mixed, note?:?string}  $data
+     */
+    public function setLeftover(MrpProduction $mo, User $user, array $data): MrpProduction
+    {
+        abort_unless(MrpBom::leftoversReady(), 409, 'Migrasi sisa material belum dijalankan.');
+
+        return DB::transaction(function () use ($mo, $user, $data) {
+            $mo = $this->locked($mo, ['DRAFT', 'WAITING', 'CONFIRMED', 'IN_PROGRESS', 'TO_CLOSE'], 'Sisa material diubah sebelum MO selesai.');
+            $item = Item::find((int) ($data['item_id'] ?? 0));
+            if (! $item || ! $item->is_active || $item->product_kind === 'JASA' || ! $item->unit_id) {
+                throw ValidationException::withMessages(['item_id' => ! $item ? 'Pilih barangnya.' : "{$item->code} tidak bisa menjadi sisa material (tidak aktif, jasa, atau tanpa Base UOM)."]);
+            }
+            if ((int) $item->id === (int) $mo->item_id) {
+                throw ValidationException::withMessages(['item_id' => "{$item->code} adalah produk jadinya: catat sebagai Finished Output."]);
+            }
+            $qty = MrpQty::positive($data['qty'] ?? null, 'qty', 2, "Sisa {$item->code}");
+            $old = $mo->leftovers()->where('item_id', $item->id)->first();
+            $note = array_key_exists('note', $data) ? $this->text($data['note'], 255) : $old?->note;
+            MrpProductionLeftover::updateOrCreate(['mrp_production_id' => $mo->id, 'item_id' => $item->id], [
+                'product_code' => $item->code, 'description' => $item->description, 'base_unit' => Unit::whereKey($item->unit_id)->value('code'),
+                'qty' => $qty, 'note' => $note, 'updated_by' => $user->id,
+            ] + ($old ? [] : ['qty_per_unit' => 0, 'planned_qty' => 0, 'sort' => (int) $mo->leftovers()->max('sort') + 1]));
+            MrpLog::write($mo, 'LEFTOVER_SET', $user, null, null, "Sisa {$item->code}: ".($old ? MrpQty::show($old->qty).' → ' : '').MrpQty::show($qty).' '.Unit::whereKey($item->unit_id)->value('code').($note && $note !== $old?->note ? " · {$note}" : ''));
+
+            return $mo->refresh();
+        });
+    }
+
+    public function removeLeftover(MrpProduction $mo, MrpProductionLeftover $leftover, User $user): MrpProduction
+    {
+        return DB::transaction(function () use ($mo, $leftover, $user) {
+            $mo = $this->locked($mo, ['DRAFT', 'WAITING', 'CONFIRMED', 'IN_PROGRESS', 'TO_CLOSE'], 'Sisa material diubah sebelum MO selesai.');
+            $leftover->delete();
+            MrpLog::write($mo, 'LEFTOVER_REMOVED', $user, null, null, "Sisa {$leftover->product_code} dihapus");
+
+            return $mo->refresh();
+        });
+    }
+
+    /**
+     * The leftovers as an MO shows them: the BoM's plan, what comes back, and what came in with the Receipts.
+     *
+     * @return list<array<string, mixed>>
+     */
+    public function leftoverRows(MrpProduction $mo): array
+    {
+        if (! MrpBom::leftoversReady()) {
+            return [];
+        }
+        $received = $this->gate->received('MO', $mo->id);
+        $output = $this->sum($mo->entries()->whereNull('voided_at')->where('kind', 'OUTPUT')->get());
+
+        return $mo->leftovers()->get()->map(fn (MrpProductionLeftover $l) => [
+            'id' => $l->id, 'item_id' => $l->item_id, 'code' => $l->product_code, 'description' => $l->description, 'base_unit' => $l->base_unit,
+            'from_bom' => MrpQty::cmp($l->qty_per_unit, '0') > 0, 'planned' => MrpQty::num($l->planned_qty), 'qty' => MrpQty::num($l->qty),
+            'changed' => MrpQty::cmp($l->qty_per_unit, '0') > 0 && MrpQty::cmp($l->qty, $l->planned_qty) !== 0, 'note' => $l->note,
+            'received' => MrpQty::num(MrpQty::max('0', MrpQty::sub($received[(int) $l->item_id] ?? '0', (int) $l->item_id === (int) $mo->item_id ? $output : '0', 2))),
+        ])->all();
+    }
+
     private function snapshotComponents(MrpProduction $mo, MrpBom $bom, string $qty): void
     {
         $lines = $bom->lines()->with('item:id,code,description,unit_id')->get();
+        // a material added by hand that is in the (new) BoM: the BoM's line takes its place
+        $mo->components()->whereIn('item_id', $lines->pluck('item_id'))->delete();
         $units = Unit::whereIn('id', $lines->pluck('item.unit_id')->filter()->all())->pluck('code', 'id');
         foreach ($lines as $i => $l) {
+            [$per, $need] = $bom->need($l->qty, $qty);
             $mo->components()->create([
                 'item_id' => $l->item_id, 'product_code' => $l->item?->code, 'description' => $l->item?->description,
                 'base_unit' => $units[$l->item?->unit_id] ?? $l->base_unit,
-                'qty_per_unit' => MrpQty::dec($l->qty), 'required_qty' => MrpQty::mul($l->qty, $qty),
+                'qty_per_unit' => $per, 'required_qty' => $need,
                 'reserved_qty' => 0, 'is_extra' => false, 'sort' => $i,
             ]);
         }

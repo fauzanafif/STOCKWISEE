@@ -20,7 +20,7 @@ class UsedReturnSheetController extends Controller
         $table = $this->table($sheet);
         $q = DB::table($table)->orderByRaw('sheet_no IS NULL')->orderByDesc('sheet_no')->orderByDesc('id');
         $request->whenFilled('status', fn ($v) => $q->where('status', strtoupper((string) $v)));
-        if ($s = $request->string('search')->trim()->value()) {
+        foreach (\App\Support\LooseSearch::words($request->string('search')->value()) as $s) {
             $cols = $sheet === 'matrix' ? ['npbg_no', 'ri_no', 'note'] : ['npbg_no', 'ri_no', 'description', 'note', 'out_file_name', 'in_file_name'];
             $q->where(fn ($w) => collect($cols)->each(fn ($c) => $w->orWhere($c, 'like', "%{$s}%")));
         }

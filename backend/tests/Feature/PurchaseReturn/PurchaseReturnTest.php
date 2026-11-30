@@ -56,7 +56,7 @@ class PurchaseReturnTest extends TestCase
             'photo' => self::PNG, 'lines' => [['ri_id' => $a->id, 'qty' => 3], ['ri_id' => $b->id, 'qty' => 0]]])
             ->assertCreated()->assertJsonPath('data.status', 'DIBUAT')->assertJsonPath('data.vendor', 'PT MAJU')
             ->assertJsonPath('data.no_po', 'PO/NA/26/X/010')->assertJsonPath('data.lines_count', 1)->json('data');
-        $this->assertMatchesRegularExpression('#^RTR/\d{2}/[IVX]+/001$#', $made['number']);
+        $this->assertMatchesRegularExpression('#^RTR/[IVX]+/\d{2}/001$#', $made['number']);
         $this->assertSame([75000.0, ['barang']], [(float) $made['total_value'], $made['photos']]);
 
         // what is left to return counts the open return

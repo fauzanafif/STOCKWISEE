@@ -1,10 +1,11 @@
 import { useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { ArrowRight, BadgeCheck, Eye, FileText, Loader2, Lock, Pencil, Plus, Send, Trash2, TriangleAlert, Undo2, X } from 'lucide-react'
+import { ArrowRight, BadgeCheck, ChevronDown, ChevronRight, Eye, FileText, Loader2, Lock, Pencil, Plus, Send, Trash2, TriangleAlert, Undo2, X } from 'lucide-react'
 import { apiErrorMessage } from '@/lib/api'
 import { usePoDraftActions, usePoDraftLines, usePoLineUnits, type PoDraftLine, type PoQuote, type PoStage } from '@/features/poDrafts/api'
 import { useSaveVendor, useVendors } from '@/features/purchasing/api'
 import { useAuth } from '@/auth/AuthContext'
+import { LastUpdate } from '@/components/purchasing/LastUpdate'
 import { PageHeader } from '@/components/PageHeader'
 import { InBaseUom } from '@/components/UomEquivalent'
 import { Badge } from '@/components/ui/badge'
@@ -20,6 +21,9 @@ import { Textarea } from '@/components/ui/textarea'
 import { invalidTo, toast } from '@/lib/notify'
 import { cn } from '@/lib/utils'
 import { usePriceHistory, usePriceReference } from '@/features/priceList/api'
+import { NewDraftModal } from '@/pages/PriceListDraftPages'
+import { PoCreateModal } from '@/components/PoCreateModal'
+import { AddDirectModal } from '@/components/purchasing/AddDirectModal'
 
 const rupiah = (n: number) => 'Rp ' + Number(n).toLocaleString('id-ID', { maximumFractionDigits: 2 })
 const fmtQty = (n: number) => n.toLocaleString('id-ID', { maximumFractionDigits: 2 })
@@ -164,11 +168,16 @@ function PriceUpdates({ q, item }: { q: PoQuote; item: string }) {
 const th = 'px-3 py-2.5 font-medium'
 const td = 'px-3 py-2.5'
 
-/** The steps of the flow, on top of each page: where the items are now. */
-function FlowSteps({ at, counts }: { at: 'siap' | 'rfq'; counts?: Partial<Record<PoStage, number>> }) {
+/**
+ * The steps of the flow, on top of each page: the Purchase Information (vendor & price picked by the Director)
+ * → the approved Purchase Request items → their PO. No Price Quotation any more.
+ */
+function FlowSteps({ at, counts }: { at: 'pi' | 'siap' | 'po' | 'rfq'; counts?: Partial<Record<PoStage, number>> }) {
+  const waiting = counts ? Object.entries(counts).reduce((t, [k, n]) => t + (k === 'PO' ? 0 : n ?? 0), 0) : undefined
   const steps = [
-    { key: 'siap', to: '/purchase-orders/siap-po', label: 'Approved Purchase Request Items', n: counts?.SIAP },
-    { key: 'rfq', to: '/purchase-orders/draft', label: 'Price Quotation', n: counts ? (counts.PENAWARAN ?? 0) + (counts.MENUNGGU_DIREKTUR ?? 0) + (counts.DIPILIH ?? 0) : undefined },
+    { key: 'pi', to: '/price-list/drafts', label: 'Purchase Information (Director pick)', n: undefined },
+    { key: 'siap', to: '/purchase-orders/siap-po', label: 'Orders', n: waiting },
+    { key: 'po', to: '/purchase-orders', label: 'Purchase Order', n: undefined },
   ] as const
   return (
     <ol className="flex flex-wrap items-center gap-1.5 text-sm">
@@ -234,15 +243,15 @@ const Empty = ({ cols, loading, text }: { cols: number; loading: boolean; text: 
 function PpbCells({ l }: { l: PoDraftLine }) {
   return (
     <>
-      <td className={cn(td, 'whitespace-nowrap')}>{l.ppb ? <Link to={`/ppb/${l.ppb.id}`} className="text-[13px] text-primary hover:underline">{l.ppb.no_ppb}</Link> : '—'}</td>
-      <td className={cn(td, 'whitespace-nowrap text-xs')}>{fmtDate(l.ppb?.tgl_ppb)}</td>
+      <td className={cn(td, 'whitespace-nowrap')}>{l.ppb ? <Link to={`/ppb/${l.ppb.id}`} className="text-[13px] text-primary hover:underline">{l.ppb.no_ppb}</Link> : <Badge variant="neutral" title={l.direct?.notes ?? undefined}>{l.direct ? 'Non-PR' : 'Direct item'}</Badge>}</td>
+      <td className={cn(td, 'whitespace-nowrap text-xs')}>{fmtDate(l.ppb?.tgl_ppb ?? l.direct?.date)}</td>
       <td className={cn(td, 'whitespace-nowrap text-[13px]')}>{l.item_code ?? <span className="text-muted-foreground">new</span>}</td>
       <td className={cn(td, 'min-w-[14rem] font-medium')}>{l.description}</td>
       <td className={cn(td, 'whitespace-nowrap text-right tabular-nums')}>{fmtQty(l.qty)}<InBaseUom qty={l.qty} ratio={l.unit_ratio} base={l.base_unit} /></td>
       <td className={cn(td, 'text-xs')}>{l.unit ?? '—'}</td>
-      <td className={cn(td, 'text-xs')}>{l.ppb?.divisi ?? '—'}</td>
-      <td className={cn(td, 'text-xs')}>{l.ppb?.peminta ?? '—'}</td>
-      <td className={cn(td, 'whitespace-nowrap text-xs')}>{fmtDate(l.ppb?.tgl_diperlukan)}</td>
+      <td className={cn(td, 'text-xs')}>{l.ppb?.divisi ?? l.direct?.divisi ?? '—'}</td>
+      <td className={cn(td, 'text-xs')}>{l.ppb?.peminta ?? l.direct?.requester ?? '—'}</td>
+      <td className={cn(td, 'whitespace-nowrap text-xs')}>{fmtDate(l.ppb?.tgl_diperlukan ?? l.direct?.needed)}</td>
     </>
   )
 }
@@ -326,56 +335,220 @@ export function PoTodoList() {
 
 // ------------------------------------------------------------------ 1. PPB Siap PO
 
-/** PPB Siap PO: every item of a PPB the Direktur approved; purchasing picks which go into the Penawaran Harga. */
+/** Where a waiting line stands against the Purchase Information: ready (vendor & price picked), PI in progress, or none yet. */
+function PiStatus({ l }: { l: PoDraftLine }) {
+  if (l.stage === 'PO') return <StageStatus l={l} />
+  if (l.pi) return <Badge variant="success">Ready for PO</Badge>
+  if (!l.item_id) return <Badge variant="warning">Not in Master Item</Badge>
+  if (l.pi_draft) return (
+    <Link to={`/price-list/drafts/${l.pi_draft.id}`} className="inline-flex"><Badge variant="warning">{l.pi_draft.number} · {l.pi_draft.status === 'WAITING' ? 'waiting for Director' : 'draft'}</Badge></Link>
+  )
+  return <Badge variant="neutral">No PI yet</Badge>
+}
+
+/** One Purchase Request (or one non-PR request: who added it, on which day) in Orders, with its items. */
+interface OrderGroup { key: string; lines: PoDraftLine[]; first: PoDraftLine }
+type GroupStatus = 'NO_PI' | 'PI_INCOMPLETE' | 'READY' | 'ORDERED'
+
+const groupKey = (l: PoDraftLine) => (l.ppb ? `PR:${l.ppb.no_ppb}` : `NON:${l.direct?.requester ?? ''}|${l.direct?.date ?? ''}`)
+
+function groupLines(lines: PoDraftLine[]): OrderGroup[] {
+  const m = new Map<string, PoDraftLine[]>()
+  for (const l of lines) m.set(groupKey(l), [...(m.get(groupKey(l)) ?? []), l])
+  return [...m.entries()].map(([key, ls]) => ({ key, lines: ls, first: ls[0] }))
+}
+
+/** Where a Purchase Request stands: its items still to order all without PI, some, all ready; or everything ordered. */
+function groupStatus(g: OrderGroup): { status: GroupStatus; ready: number; open: number } {
+  const open = g.lines.filter((l) => l.stage !== 'PO')
+  const ready = open.filter((l) => l.pi).length
+  const status: GroupStatus = open.length === 0 ? 'ORDERED' : ready === open.length ? 'READY' : ready === 0 ? 'NO_PI' : 'PI_INCOMPLETE'
+  return { status, ready, open: open.length }
+}
+
+const GROUP_STATUS: Record<GroupStatus, string> = { NO_PI: 'No PI yet', PI_INCOMPLETE: 'PI incomplete', READY: 'Ready to PO', ORDERED: 'Ordered' }
+
+function GroupBadge({ g }: { g: OrderGroup }) {
+  const { status, ready, open } = groupStatus(g)
+  const ordered = g.lines.length - open
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1.5 whitespace-nowrap">
+      <Badge variant={status === 'READY' ? 'success' : status === 'PI_INCOMPLETE' ? 'warning' : status === 'ORDERED' ? 'default' : 'neutral'}>{GROUP_STATUS[status]}</Badge>
+      {status === 'PI_INCOMPLETE' && <span className="text-[11px] text-muted-foreground">{ready} of {open} ready</span>}
+      {status !== 'ORDERED' && ordered > 0 && <span className="text-[11px] text-muted-foreground">{ordered} ordered</span>}
+    </span>
+  )
+}
+
+/**
+ * Orders: the items of approved Purchase Requests still to be bought (each goes straight to a PO, its vendor and
+ * price from the Purchase Information), and what is already in a PO, from a Purchase Request or ordered directly.
+ */
 export function PoReadyPage() {
+  const { hasPermission } = useAuth()
+  const purchasing = hasPermission('po.create')
+  const canPi = hasPermission('rfq.create')
   const [search, setSearch] = useState('')
   const { data, isLoading } = usePoDraftLines({ search: search.trim() || undefined, done: 1 })
   const [progress, setProgress] = useState<Progress>('todo')
-  const all = data?.data ?? []
-  const todo = all.filter((l) => l.stage === 'SIAP')
-  const done = all.filter((l) => l.stage !== 'SIAP')
+  const [source, setSource] = useState<'' | 'PR' | 'ITEM'>('')
+  const [status, setStatus] = useState<'' | GroupStatus>('')
+  const [openKeys, setOpenKeys] = useState<Set<string>>(new Set())
+  const [adding, setAdding] = useState(false)
+  const all = (data?.data ?? []).filter((l) => !source || (source === 'PR') === !!l.ppb)
+  const todo = all.filter((l) => l.stage !== 'PO')
+  const done = all.filter((l) => l.stage === 'PO')
   const rows = progress === 'todo' ? todo : progress === 'done' ? done : [...todo, ...done]
+  // one row per Purchase Request number (or non-PR request); its items open under it
+  const allGroups = groupLines(rows)
+  const groups = status ? allGroups.filter((g) => groupStatus(g).status === status) : allGroups
+  const counts = allGroups.reduce((m, g) => { const k = groupStatus(g).status; m[k] = (m[k] ?? 0) + 1; return m }, {} as Partial<Record<GroupStatus, number>>)
+  const toggleOpen = (k: string) => setOpenKeys((s) => { const n = new Set(s); if (n.has(k)) n.delete(k); else n.add(k); return n })
+  const allOpen = groups.length > 0 && groups.every((g) => openKeys.has(g.key))
   const c = useChecks(todo)
-  const act = usePoDraftActions()
-  const navigate = useNavigate()
+  const ready = c.live.filter((l) => l.pi)
+  // a PI can be made for an item in the Master without one (also while another PI of it is open)
+  const needPi = [...new Map(c.live.filter((l) => l.item_id && !l.pi).map((l) => [l.item_id!, l])).values()]
+  const [creating, setCreating] = useState<{ mode: 'PR' | 'ITEM'; lineIds?: number[] } | null>(null)
+  const [piFor, setPiFor] = useState<PoDraftLine[] | null>(null)
+  const noPi = todo.filter((l) => !l.pi).length
   return (
     <div className="space-y-4">
-      <PageHeader title="Approved Purchase Request Items" subtitle="Items from approved Purchase Requests. Tick the items that need prices, then move them to Price Quotation." />
+      <PageHeader title="Orders" subtitle="Items to buy and items already ordered: from Purchase Requests or ordered directly."
+        actions={purchasing && <div className="flex gap-2"><Button size="sm" variant="outline" title="Items to buy without a Purchase Request: they wait here like the others" onClick={() => setAdding(true)}><Plus className="size-4" /> Add (non-PR)</Button><Button size="sm" onClick={() => setCreating({ mode: 'PR' })}><Plus className="size-4" /> Create PO</Button></div>} />
       <FlowSteps at="siap" counts={data?.meta.stages} />
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
         <Input className="sm:w-80" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search item / Purchase Request no. / requester / division" aria-label="Search" />
-        <ProgressFilter value={progress} onChange={setProgress} todo={todo.length} done={done.length} />
+        <div className="flex flex-wrap items-center gap-2">
+          <Select className="h-8 w-44" value={source} onChange={(e) => setSource(e.target.value as typeof source)} aria-label="Source">
+            <option value="">All sources</option><option value="PR">From Purchase Request</option><option value="ITEM">Non-PR / direct item</option>
+          </Select>
+          <Select className="h-8 w-48" value={status} onChange={(e) => setStatus(e.target.value as typeof status)} aria-label="Status">
+            <option value="">All statuses</option>
+            {(['NO_PI', 'PI_INCOMPLETE', 'READY', 'ORDERED'] as const).map((k) => <option key={k} value={k}>{GROUP_STATUS[k]} ({counts[k] ?? 0})</option>)}
+          </Select>
+          <ProgressFilter value={progress} onChange={setProgress} todo={todo.length} done={done.length} />
+        </div>
       </div>
+      {progress !== 'done' && noPi > 0 && (
+        <p className="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+          <TriangleAlert className="mt-0.5 size-4 shrink-0" />{noPi} items have no Purchase Information yet. Tick them and choose Create PI; once the Director picks a vendor and approves it, they are ready for PO.
+        </p>
+      )}
       <Card className="overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead className="whitespace-nowrap border-b bg-muted/40 text-left text-xs text-muted-foreground">
               <tr>
-                <th className="w-10 px-3 py-2.5"><Check on={c.allOn} onChange={c.toggleAll} label="Select all" /></th>
-                {PPB_HEAD.map((h) => <th key={h} className={cn(th, h === 'Qty' && 'text-right')}>{h}</th>)}
+                <th className="w-10 px-3 py-2.5">{purchasing && <Check on={c.allOn} onChange={c.toggleAll} label="Select all" />}</th>
+                <th className="w-8 px-0 py-2.5">
+                  <button type="button" className="rounded p-1 hover:bg-muted hover:text-foreground" aria-label={allOpen ? 'Collapse all' : 'Expand all'} title={allOpen ? 'Collapse all' : 'Expand all'}
+                    onClick={() => setOpenKeys(allOpen ? new Set() : new Set(groups.map((g) => g.key)))}>{allOpen ? <ChevronDown className="size-4" /> : <ChevronRight className="size-4" />}</button>
+                </th>
+                {['Purchase Request No', 'Date', 'Division', 'Requester', 'Needed', 'Items'].map((h) => <th key={h} className={cn(th, h === 'Items' && 'text-right')}>{h}</th>)}
+                <th className={cn(th, 'text-right')}>Total</th>
                 <th className={th}>Status</th>
               </tr>
             </thead>
-            <tbody className="divide-y">
-              {rows.map((l) => (
-                <tr key={l.id} className={c.picked.has(l.id) ? 'bg-primary/5' : undefined}>
-                  <td className={td}>{l.stage === 'SIAP' && <Check on={c.picked.has(l.id)} onChange={() => c.toggle(l.id)} label={`Select ${l.description}`} />}</td>
-                  <PpbCells l={l} />
-                  <td className={td}><StageStatus l={l} /></td>
-                </tr>
-              ))}
-              {rows.length === 0 && <Empty cols={11} loading={isLoading} text={progress === 'done' ? 'Nothing handled yet.' : 'No items yet. Items arrive here after the Purchase Request is approved.'} />}
-            </tbody>
+            {groups.map((g) => {
+              const l0 = g.first
+              const open = openKeys.has(g.key)
+              const mine = g.lines.filter((l) => l.stage !== 'PO')
+              const on = mine.filter((l) => c.picked.has(l.id)).length
+              const total = g.lines.reduce((t, l) => t + (l.pi && l.pi.po_qty != null ? l.pi.unit_price * l.pi.po_qty : l.po?.line_total ?? 0), 0)
+              const label = l0.ppb?.no_ppb ?? 'Non-PR'
+              return (
+                <tbody key={g.key} className="border-b last:border-b-0">
+                  <tr className={cn('cursor-pointer hover:bg-muted/40', on > 0 && 'bg-primary/5', open && 'bg-muted/30')} onClick={() => toggleOpen(g.key)}>
+                    <td className={td} onClick={(e) => e.stopPropagation()}>
+                      {purchasing && mine.length > 0 && (
+                        <input type="checkbox" className="size-4 accent-primary" aria-label={`Select all items of ${label}`} checked={on === mine.length}
+                          ref={(el) => { if (el) el.indeterminate = on > 0 && on < mine.length }}
+                          onChange={() => mine.forEach((l) => { if ((on === mine.length) === c.picked.has(l.id)) c.toggle(l.id) })} />
+                      )}
+                    </td>
+                    <td className="px-0 py-2.5">
+                      <button type="button" className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground" aria-expanded={open} aria-label={`${open ? 'Hide' : 'Show'} the items of ${label}`}
+                        onClick={(e) => { e.stopPropagation(); toggleOpen(g.key) }}>{open ? <ChevronDown className="size-4" /> : <ChevronRight className="size-4" />}</button>
+                    </td>
+                    <td className={cn(td, 'whitespace-nowrap font-medium')} onClick={(e) => l0.ppb && e.stopPropagation()}>
+                      {l0.ppb ? <Link to={`/ppb/${l0.ppb.id}`} className="text-primary hover:underline">{l0.ppb.no_ppb}</Link> : <Badge variant="neutral" title={l0.direct?.notes ?? undefined}>{l0.direct ? 'Non-PR' : 'Direct item'}</Badge>}
+                    </td>
+                    <td className={cn(td, 'whitespace-nowrap text-xs')}>{fmtDate(l0.ppb?.tgl_ppb ?? l0.direct?.date)}</td>
+                    <td className={cn(td, 'text-xs')}>{l0.ppb?.divisi ?? l0.direct?.divisi ?? '—'}</td>
+                    <td className={cn(td, 'text-xs')}>{l0.ppb?.peminta ?? l0.direct?.requester ?? '—'}</td>
+                    <td className={cn(td, 'whitespace-nowrap text-xs')}>{fmtDate(l0.ppb?.tgl_diperlukan ?? l0.direct?.needed)}</td>
+                    <td className={cn(td, 'text-right tabular-nums')}>{g.lines.length}{on > 0 && <span className="ml-1 text-xs text-primary">({on} ticked)</span>}</td>
+                    <td className={cn(td, 'whitespace-nowrap text-right tabular-nums')}>{total > 0 ? rupiah(total) : <span className="text-muted-foreground">—</span>}</td>
+                    <td className={td}><GroupBadge g={g} /></td>
+                  </tr>
+                  {open && (
+                    <tr>
+                      <td colSpan={10} className="bg-muted/20 px-3 pb-3 pt-1">
+                        <div className="overflow-x-auto rounded-md border bg-card">
+                          <table className="w-full text-sm">
+                            <thead className="whitespace-nowrap border-b text-left text-xs text-muted-foreground">
+                              <tr>
+                                <th className="w-10 px-3 py-2" />
+                                {['Code', 'Item', 'Qty', 'Unit', 'Vendor', 'Price', 'Subtotal', 'Status'].map((h) => <th key={h} className={cn('px-3 py-2 font-medium', ['Qty', 'Price', 'Subtotal'].includes(h) && 'text-right')}>{h}</th>)}
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y">
+                              {g.lines.map((l) => (
+                                <tr key={l.id} className={c.picked.has(l.id) ? 'bg-primary/5' : undefined}>
+                                  <td className="px-3 py-2">{purchasing && l.stage !== 'PO' && <Check on={c.picked.has(l.id)} onChange={() => c.toggle(l.id)} label={`Select ${l.description}`} />}</td>
+                                  <td className="whitespace-nowrap px-3 py-2 text-[13px]">{l.item_code ?? <span className="text-muted-foreground">new</span>}</td>
+                                  <td className="min-w-[14rem] px-3 py-2 font-medium">{l.description}</td>
+                                  <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums">{fmtQty(l.qty)}<InBaseUom qty={l.qty} ratio={l.unit_ratio} base={l.base_unit} /></td>
+                                  <td className="px-3 py-2 text-xs">{l.unit ?? '—'}</td>
+                                  <td className="px-3 py-2 text-[13px]">{l.pi?.vendor_name ?? l.po?.vendor_name ?? <span className="text-muted-foreground">—</span>}</td>
+                                  <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums">
+                                    {l.pi ? <>{rupiah(l.pi.unit_price)}<span className="text-xs text-muted-foreground"> · 1 {l.pi.po_unit ?? l.unit}</span>
+                                      {l.pi.price_type === 'EXCL' && l.pi.ppn_rate ? <div className="text-[11px] text-muted-foreground">excl. PPN {l.pi.ppn_rate}%</div> : null}</> : l.po ? <>{rupiah(l.po.unit_price ?? 0)}<span className="text-xs text-muted-foreground"> · 1 {l.unit}</span></> : <span className="text-muted-foreground">—</span>}
+                                    {(l.pi || l.po) && <LastUpdate className="ml-auto" updates={l.pi?.updates ?? l.po?.updates} now={l.pi?.unit_price ?? l.po?.unit_price} unit={l.pi?.po_unit ?? l.unit} label={`${l.description} · ${l.pi?.vendor_name ?? l.po?.vendor_name ?? ''}`} />}
+                                  </td>
+                                  <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums">
+                                    {l.pi ? (l.pi.po_qty == null ? <span className="text-[11px] text-muted-foreground">qty in {l.pi.po_unit} at PO</span> : <>{rupiah(l.pi.unit_price * l.pi.po_qty)}{l.pi.po_unit_id !== l.unit_id && <div className="text-[11px] text-muted-foreground">{fmtQty(l.pi.po_qty)} {l.pi.po_unit}</div>}</>) : l.po ? rupiah(l.po.line_total ?? 0) : ''}
+                                  </td>
+                                  <td className="px-3 py-2"><PiStatus l={l} /></td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              )
+            })}
+            {groups.length === 0 && <tbody><Empty cols={10} loading={isLoading} text={status ? `No Purchase Request is "${GROUP_STATUS[status]}".` : progress === 'done' ? 'Nothing ordered yet.' : 'No items to order. Items arrive here after the Purchase Request is approved, or create a PO from items.'} /></tbody>}
           </table>
         </div>
       </Card>
-      <div className="sticky bottom-2 flex items-center justify-between gap-2 rounded-lg border bg-card p-2.5 shadow-md">
-        <span className="text-sm text-muted-foreground">{c.live.length ? `${c.live.length} items selected` : ''}</span>
-        <Button disabled={!c.live.length || act.toQuotation.isPending}
-          onClick={() => act.toQuotation.mutate(c.live.map((l) => l.id), { onSuccess: () => { c.clear(); navigate('/purchase-orders/draft') } })}>
-          {act.toQuotation.isPending ? <Loader2 className="size-4 animate-spin" /> : <ArrowRight className="size-4" />} Move to Price Quotation
-        </Button>
-      </div>
+      {purchasing && (
+        <div className="sticky bottom-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-card p-2.5 shadow-md">
+          <span className="text-sm text-muted-foreground">
+            {c.live.length ? `${c.live.length} items selected · ${ready.length} ready for PO${c.live.length - ready.length ? ` · ${c.live.length - ready.length} without PI` : ''}` : 'Tick items to create a PO or a Purchase Information.'}
+          </span>
+          <div className="flex flex-wrap gap-2">
+            {canPi && (
+              <Button variant="outline" disabled={!needPi.length} onClick={() => setPiFor(needPi)}>
+                <FileText className="size-4" /> Create PI{needPi.length ? ` (${needPi.length})` : ''}
+              </Button>
+            )}
+            <Button disabled={!ready.length} onClick={() => setCreating({ mode: 'PR', lineIds: ready.map((l) => l.id) })}>
+              <ArrowRight className="size-4" /> Create PO{ready.length ? ` (${ready.length})` : ''}
+            </Button>
+          </div>
+        </div>
+      )}
+      {adding && <AddDirectModal onClose={() => setAdding(false)} />}
+      {creating && <PoCreateModal mode={creating.mode} lineIds={creating.lineIds} onClose={() => setCreating(null)} onDone={() => { setCreating(null); c.clear() }} />}
+      {piFor && (
+        <NewDraftModal open onClose={() => setPiFor(null)}
+          initialItems={piFor.map((l) => ({ id: l.item_id!, code: l.item_code ?? '', description: l.description, unit: l.unit }))} />
+      )}
     </div>
   )
 }
@@ -462,8 +635,14 @@ function PickLog({ l }: { l: PoDraftLine }) {
   )
 }
 
-/** the note of a price the matrix took from the Purchase Information */
-const PRICE_LIST_NOTE = 'Dari Price List'
+/** the note of a price the matrix took from the Purchase Information ("Dari Price List" before the rename) */
+const isPiNote = (note?: string | null) => !!note && (note.startsWith('Dari Purchase Information') || note.startsWith('Dari Price List'))
+
+/** The Direktur's pick of a line: picked on the quotation (the old flow), else the item's vendor in the Purchase Information. */
+function pickOf(l: PoDraftLine): PoQuote | undefined {
+  return l.quotes.find((q) => q.chosen) ?? (l.pi_pick_vendor_id ? l.quotes.find((q) => q.vendor_id === l.pi_pick_vendor_id) : undefined)
+}
+const isPick = (l: PoDraftLine, q?: PoQuote) => !!q && pickOf(l)?.id === q.id
 
 /** The note of a crossing: a paper icon, filled when it holds a note. */
 function NoteIcon({ note, label, onClick }: { note?: string | null; label: string; onClick: () => void }) {
@@ -581,16 +760,20 @@ export function PoDraftPage() {
     }
     return [...by].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name))
   }, [rows])
+  // no approval of the quotation: a priced line goes to a PO at once (approved as a PO); a line still waiting for
+  // the Direktur's pick the old way stays with the Direktur
   const checkable = (l: PoDraftLine) => purchasing && (l.stage === 'PENAWARAN' || (l.stage === 'DIPILIH' && l.quotes.some((q) => q.chosen)))
   const c = useChecks(rows.filter(checkable))
   const priced = c.live.filter((l) => l.stage === 'PENAWARAN')
-  const ordering = c.live.filter((l) => l.stage === 'DIPILIH')
+  const unpriced = priced.filter((l) => l.quotes.length === 0)
+  const ordering = c.live.filter((l) => l.quotes.length > 0)
   const [vendorOf, setVendorOf] = useState<Record<number, number>>({})
-  const usedQuote = (l: PoDraftLine) => l.quotes.find((q) => q.vendor_id === (l.po?.vendor_id ?? vendorOf[l.id])) ?? l.quotes.find((q) => q.chosen)
+  // the vendor a line is bought from: the one clicked, else the Direktur's pick, else the cheapest (quotes come cheapest first)
+  const usedQuote = (l: PoDraftLine) => l.quotes.find((q) => q.vendor_id === (l.po?.vendor_id ?? vendorOf[l.id])) ?? pickOf(l) ?? l.quotes[0]
   const groups = useMemo(() => {
     const by = new Map<number, VendorLines>()
     for (const l of ordering) {
-      const q = l.quotes.find((x) => x.vendor_id === vendorOf[l.id]) ?? l.quotes.find((x) => x.chosen)!
+      const q = l.quotes.find((x) => x.vendor_id === vendorOf[l.id]) ?? pickOf(l) ?? l.quotes[0]
       const g = by.get(q.vendor_id) ?? { vendorId: q.vendor_id, name: q.vendor_name ?? '', lines: [] }
       g.lines.push(l)
       by.set(q.vendor_id, g)
@@ -598,7 +781,7 @@ export function PoDraftPage() {
     return [...by.values()].sort((a, b) => a.name.localeCompare(b.name))
   }, [ordering, vendorOf])
   const total = ordering.reduce((t, l) => t + (usedQuote(l)?.unit_price ?? 0) * l.qty, 0)
-  const offPick = ordering.filter((l) => !usedQuote(l)?.chosen).length
+  const offPick = ordering.filter((l) => !isPick(l, usedQuote(l))).length
   const [typed, setTyped] = useState<Record<string, string>>({})
   const [queue, setQueue] = useState<VendorLines[]>([])
   const [made, setMade] = useState(0)
@@ -627,21 +810,19 @@ export function PoDraftPage() {
     const price = num(text)
     if (!(price >= 0)) { toast.invalid('The price must be a number.'); forget(); return }
     if (q && q.unit_price === price) { forget(); return }
-    const keep = q ? { note: q.note === PRICE_LIST_NOTE ? null : q.note, availability: q.availability, eta: q.eta } : {}
+    const keep = q ? { note: isPiNote(q.note) ? null : q.note, availability: q.availability, eta: q.eta } : {}
     act.setPrice.mutate({ id: l.id, vendor_id: vendor, unit_price: price, ...keep }, { onSuccess: forget, onError: fail })
   }
   const removeItem = async (l: PoDraftLine) => {
     if (await confirmDialog({ message: `Remove "${l.description}" from Price Quotation?`, danger: true }))
       act.removeItem.mutate(l.id)
   }
-  const submit = async () => {
-    const bare = priced.find((l) => l.quotes.length === 0)
-    if (bare) return invalidTo(() => {}, `Set at least one price for ${bare.description}.`)
-    if (await confirmDialog({ title: 'Submit to Director?', message: `${priced.length} items submitted. The Director picks the vendor for each item.`, confirmLabel: 'Submit' }))
-      act.submitQuotation.mutate(priced.map((l) => l.id), { onSuccess: c.clear })
+  const createPo = () => {
+    if (unpriced[0]) return invalidTo(() => {}, `Set at least one price for ${unpriced[0].description}.`)
+    setMade(0); setQueue(groups)
   }
   const backToReady = async () => {
-    if (await confirmDialog({ message: `Return ${priced.length} items to Approved Purchase Request Items?` }))
+    if (await confirmDialog({ message: `Return ${priced.length} items to Orders?` }))
       act.backToReady.mutate(priced.map((l) => l.id), { onSuccess: c.clear })
   }
   const toggleLog = (id: number) => setLogOpen((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n })
@@ -655,14 +836,19 @@ export function PoDraftPage() {
     const tip = q ? [q.availability, q.eta && `ETA ${fmtDate(q.eta)}`, q.note].filter(Boolean).join(' · ') || undefined : undefined
     if (l.stage === 'PENAWARAN' && purchasing) {
       return (
-        <td key={v.id} className="border-l px-2 py-1.5 text-right align-top" title={tip}>
+        <td key={v.id} className={cn('border-l px-2 py-1.5 text-right align-top', isPick(l, q) && 'bg-emerald-50 dark:bg-emerald-950/40')} title={tip}>
           <div className="flex items-center justify-end gap-1">
             <Input className="h-8 w-32 text-right tabular-nums" inputMode="decimal" placeholder="–" aria-label={`Price ${v.name} for ${l.description}`}
               value={typed[key] ?? (q ? String(q.unit_price) : '')} onChange={(e) => setTyped((t) => ({ ...t, [key]: e.target.value }))} onBlur={() => save(l, v.id, key)} />
             <NoteIcon note={q?.note} label={`Note ${v.name} for ${l.description}`} onClick={() => setNoting({ line: l, vendor: v })} />
           </div>
-          {q && low === q.unit_price && <div className="mt-0.5 text-[11px] text-emerald-700">Cheapest</div>}
-          {q?.note === PRICE_LIST_NOTE && <div className="mt-0.5 text-[11px] text-sky-700 dark:text-sky-300" title="Taken from the Purchase Information">From Purchase Information</div>}
+          {q && isPick(l, q) && <PickTag />}
+          {q && !isPick(l, q) && low === q.unit_price && <div className="mt-0.5 text-[11px] text-emerald-700">Cheapest</div>}
+          {isPiNote(q?.note) && <div className="mt-0.5 text-[11px] text-sky-700 dark:text-sky-300" title="Taken from the Purchase Information">From Purchase Information</div>}
+          {q && l.quotes.length > 1 && (usedQuote(l)?.id === q.id
+            ? <div className="mt-0.5 text-[11px] font-medium text-foreground">● For PO</div>
+            : <button type="button" className="mt-0.5 text-[11px] text-primary hover:underline" aria-label={`Use ${v.name} for ${l.description}`}
+              onClick={() => { setVendorOf((m) => ({ ...m, [l.id]: v.id })); if (!c.picked.has(l.id)) c.toggle(l.id) }}>Use for PO</button>)}
           {q && <div className="mt-0.5"><PriceUpdates q={q} item={l.description} /></div>}
         </td>
       )
@@ -678,11 +864,11 @@ export function PoDraftPage() {
       <>
         <div className={cn('whitespace-nowrap tabular-nums', (q.chosen || used) && 'font-semibold')}>{rupiah(q.unit_price)}</div>
         {l.stage !== 'PO' && <div><VsLast price={q.unit_price} last={l.price_history[0]?.unit_price} /></div>}
-        {q.chosen ? <PickTag /> : used ? <NotPickTag /> : low === q.unit_price && <div className="mt-0.5 text-[11px] text-emerald-700">Cheapest</div>}
+        {isPick(l, q) ? <PickTag /> : used ? <NotPickTag /> : low === q.unit_price && <div className="mt-0.5 text-[11px] text-emerald-700">Cheapest</div>}
       </>
     )
     return (
-      <td key={v.id} title={tip} className={cn('border-l p-0 text-right align-top', q.chosen ? 'bg-emerald-50 dark:bg-emerald-950/40' : used && 'bg-amber-100 dark:bg-amber-950/50')}>
+      <td key={v.id} title={tip} className={cn('border-l p-0 text-right align-top', isPick(l, q) ? 'bg-emerald-50 dark:bg-emerald-950/40' : used && 'bg-amber-100 dark:bg-amber-950/50')}>
         {action
           ? <button type="button" aria-label={action.label} disabled={act.choose.isPending} onClick={action.run}
             className={cn('block w-full cursor-pointer px-3 pb-1 pt-2.5 text-right transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-500 disabled:opacity-60', action.hover)}>{body}</button>
@@ -695,7 +881,7 @@ export function PoDraftPage() {
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-2">
-        <PageHeader title="Price Quotation" subtitle="Set vendor prices, the Director picks the vendor, then create the PO." />
+        <PageHeader title="Price Quotation" subtitle="Prices come from the Purchase Information with the Direktur's vendor; create the PO straight away, the Direktur approves the PO." />
         {purchasing && <Button size="sm" onClick={() => setAddingItem(true)}><Plus className="size-4" /> Add Item</Button>}
       </div>
       <FlowSteps at="rfq" counts={data?.meta.stages} />
@@ -767,7 +953,7 @@ export function PoDraftPage() {
                 <tr><td colSpan={4 + vendors.length} className="px-3 py-12 text-center text-muted-foreground">
                   {isLoading ? <Loader2 className="mx-auto size-5 animate-spin" />
                     : progress === 'done' ? 'No PO made yet.'
-                      : <>No items yet. Move items from <Link to="/purchase-orders/siap-po" className="text-primary hover:underline">Approved Purchase Request Items</Link>, or add a manual item.</>}
+                      : <>No items yet. Move items from <Link to="/purchase-orders/siap-po" className="text-primary hover:underline">Orders</Link>, or add a manual item.</>}
                 </td></tr>
               )}
             </tbody>
@@ -778,16 +964,14 @@ export function PoDraftPage() {
       {c.live.length > 0 && (
         <div className="sticky bottom-2 z-20 flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-card p-2.5 shadow-md">
           <span className="text-sm text-muted-foreground">
-            {priced.length > 0 && <>{priced.length} items to submit</>}
-            {priced.length > 0 && ordering.length > 0 && ' · '}
-            {ordering.length > 0 && <>{ordering.length} items for PO · {groups.length} vendor · <span className="font-medium tabular-nums text-foreground">{rupiah(total)}</span>{offPick > 0 && <span className="ml-2 font-medium text-amber-800 dark:text-amber-300">{offPick} not Director pick</span>}</>}
+            {ordering.length > 0 && <>{ordering.length} items for PO · {groups.length} vendor · <span className="font-medium tabular-nums text-foreground">{rupiah(total)}</span>{offPick > 0 && <span className="ml-2 font-medium text-amber-800 dark:text-amber-300">{offPick} not Direktur's pick</span>}</>}
+            {unpriced.length > 0 && <span className="ml-2 text-amber-800 dark:text-amber-300">{unpriced.length} without a price</span>}
           </span>
           <div className="flex flex-wrap gap-2">
-            {priced.length > 0 && <>
+            {priced.length > 0 && priced.length === c.live.length && (
               <Button variant="outline" disabled={act.backToReady.isPending} onClick={() => void backToReady()}><Undo2 className="size-4" /> Return to Approved Items</Button>
-              <Button disabled={act.submitQuotation.isPending} onClick={() => void submit()}><Send className="size-4" /> Submit to Director</Button>
-            </>}
-            {ordering.length > 0 && <Button onClick={() => { setMade(0); setQueue(groups) }}><Send className="size-4" /> {groups.length > 1 ? `Create ${groups.length} Draft PO` : 'Create Draft PO'}</Button>}
+            )}
+            {ordering.length > 0 && <Button onClick={createPo}><Send className="size-4" /> {groups.length > 1 ? `Create ${groups.length} Draft PO` : 'Create Draft PO'}</Button>}
           </div>
         </div>
       )}
@@ -927,8 +1111,8 @@ function CreatePoModal({ vendorId, vendorName, lines, left, onClose, onDone }: {
                 const current = unit[l.id] ?? l.unit_id
                 const chosen = options.find((o) => o.unit_id === current)
                 return (
-                <tr key={l.id} className={cn('align-top', !quote(l)?.chosen && 'bg-amber-100 dark:bg-amber-950/50')}>
-                  <td className={td}><div className="font-medium">{l.description}</div><div className="text-xs text-muted-foreground">{[l.item_code, l.ppb?.no_ppb].filter(Boolean).join(' · ')}</div>{!quote(l)?.chosen && <NotPickTag />}</td>
+                <tr key={l.id} className={cn('align-top', !isPick(l, quote(l)) && 'bg-amber-100 dark:bg-amber-950/50')}>
+                  <td className={td}><div className="font-medium">{l.description}</div><div className="text-xs text-muted-foreground">{[l.item_code, l.ppb?.no_ppb].filter(Boolean).join(' · ')}</div>{!isPick(l, quote(l)) && <NotPickTag />}</td>
                   <td className="px-3 py-2"><div className="flex items-center justify-end gap-1">
                     <Input className="h-9 w-20 text-right tabular-nums" inputMode="decimal" value={qtyOf(l)} aria-label={`Qty ${l.description}`} onChange={(e) => setQty((q) => ({ ...q, [l.id]: e.target.value }))} />
                     {options.length > 1 ? (

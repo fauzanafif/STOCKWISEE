@@ -62,7 +62,7 @@ class MasterDataQualityService
     private function duplicateItemNames(): array
     {
         $groups = DB::table('items')->whereNull('deleted_at')->select('description_normalized', DB::raw('COUNT(*) as n'))
-            ->groupBy('description_normalized')->havingRaw('COUNT(*) > 1')->orderByDesc('n')->get();
+            ->groupBy('description_normalized')->havingRaw('COUNT(*) > 1')->orderByDesc('n')->orderBy('description_normalized')->get();
         $codes = DB::table('items')->whereNull('deleted_at')->whereIn('description_normalized', $groups->take(self::SAMPLE)->pluck('description_normalized'))
             ->orderBy('code')->get(['code', 'description', 'description_normalized'])->groupBy('description_normalized');
 
@@ -103,7 +103,7 @@ class MasterDataQualityService
 
             return implode(' ', $words);
         };
-        $groups = DB::table($table)->get(['id', 'name'])->groupBy(fn ($r) => $norm((string) $r->name))->filter(fn ($g, $k) => $k !== '' && $g->count() > 1);
+        $groups = DB::table($table)->orderBy('id')->get(['id', 'name'])->groupBy(fn ($r) => $norm((string) $r->name))->filter(fn ($g, $k) => $k !== '' && $g->count() > 1);
 
         return $this->check($key, $title, $hint, $groups->count(), ['Names'],
             $groups->map(fn ($g) => ['Names' => $g->pluck('name')->implode('  ·  ')])->values(), $fix);

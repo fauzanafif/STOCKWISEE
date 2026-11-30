@@ -81,7 +81,7 @@ export function useRestock() {
       (await api.post<{ data: PpbDraftDetail; skipped?: { item_id: number; code: string; reason: string }[] }>('/api/ppb-drafts', { items })).data,
     meta: { successMessage: false },
     onSuccess: (res) => {
-      toast.success(`${res.data.lines.length} items in Draft Purchase Request — review before submitting as Purchase Request.`)
+      toast.success(`${res.data.lines.length} items added to Draft Purchase Request: review, then submit.`)
       if (res.skipped?.length) toast.info(`Skipped: ${res.skipped.map((x) => `${x.code} ${x.reason}`).join('; ')}`)
       // the analysis shows them "on order" at once (its Restock button locks until the goods arrive)
       return Promise.all([qc.invalidateQueries({ queryKey: ['ppb-drafts'] }), qc.invalidateQueries({ queryKey: ['inventory-analysis'] })])
@@ -136,7 +136,9 @@ export interface DraftLineRow {
   /** the same item is in the list more than once */
   same_item_lines: number
   source: {
-    type: 'REQUEST' | 'RESTOCK'
+    /** an Item Request, what a Manufacturing Order is short of, or Safety Stock */
+    type: 'REQUEST' | 'MO' | 'RESTOCK'
+    mo?: { id: number | null; number: string } | null
     draft_id: number
     draft_number: string
     item_request_id: number | null
@@ -154,7 +156,7 @@ export function useDraftLines(params: { source?: string; search?: string }) {
   return useQuery({
     queryKey: ['ppb-drafts', 'lines', params],
     placeholderData: keepPreviousData,
-    queryFn: async () => (await api.get<{ data: DraftLineRow[]; meta: { total: number; by_source: Partial<Record<'REQUEST' | 'RESTOCK', number>> } }>('/api/ppb-draft-lines', { params })).data,
+    queryFn: async () => (await api.get<{ data: DraftLineRow[]; meta: { total: number; by_source: Partial<Record<DraftLineRow['source']['type'], number>> } }>('/api/ppb-draft-lines', { params })).data,
   })
 }
 
@@ -225,7 +227,7 @@ export function useDraftLineActions() {
     }),
     remove: useMutation({
       mutationFn: async (id: number) => (await api.delete(`/api/ppb-draft-lines/${id}`)).data,
-      meta: { successMessage: 'Item removed from Draft Purchase Request.' },
+      meta: { successMessage: 'Item removed.' },
       onSuccess: done,
     }),
     submit: useMutation({

@@ -27,7 +27,7 @@ class ManufacturingController extends Controller
         $query = ManufacturingOrder::query()->with('vendor:id,name')->withCount('subs')->latest('date')->latest('id');
         $request->whenFilled('status', fn ($v) => $query->where('status', strtoupper((string) $v)));
         $request->whenFilled('kind', fn ($v) => $query->where('kind', strtoupper((string) $v)));
-        if ($s = $request->string('search')->trim()->value()) {
+        foreach (\App\Support\LooseSearch::words($request->string('search')->value()) as $s) {
             $query->where(fn ($q) => $q->where('number', 'like', "%{$s}%")->orWhere('product_name', 'like', "%{$s}%")->orWhere('location', 'like', "%{$s}%"));
         }
         $page = $query->paginate(min((int) $request->integer('per_page', 20), 100))->withQueryString();
@@ -55,7 +55,7 @@ class ManufacturingController extends Controller
             ->orderByDesc('s.sheet_no')->orderByDesc('s.id');
 
         $request->whenFilled('status', fn ($v) => $query->where('s.status', strtoupper(str_replace('-', '_', (string) $v))));
-        if ($q = $request->string('search')->trim()->value()) {
+        foreach (\App\Support\LooseSearch::words($request->string('search')->value()) as $q) {
             $query->where(fn ($w) => $w->where('o.number', 'like', "%{$q}%")
                 ->orWhere('s.product_name', 'like', "%{$q}%")->orWhere('o.product_name', 'like', "%{$q}%")
                 ->orWhere('s.serial_no_raw', 'like', "%{$q}%")->orWhere('s.process', 'like', "%{$q}%")

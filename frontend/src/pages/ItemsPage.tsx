@@ -6,6 +6,7 @@ import { useAuth } from '@/auth/AuthContext'
 import { apiErrorMessage } from '@/lib/api'
 import { ItemFormModal } from '@/components/ItemFormModal'
 import { SmartSearchModal } from '@/components/items/SmartSearchModal'
+import { ItemNamesCell } from '@/components/items/ItemNames'
 import { ItemHistoryModal } from '@/components/ItemHistoryModal'
 import { ItemSerialsModal } from '@/components/ItemSerialsModal'
 import { ExportBar } from '@/components/export/ExportBar'
@@ -232,7 +233,7 @@ export function ItemsPage() {
       className: 'whitespace-nowrap',
       cell: (r) => <Badge variant={r.needs_blueprint ? 'warning' : 'neutral'}>{r.needs_blueprint ? 'Yes' : 'No'}</Badge>,
     },
-    { key: 'alias', header: 'Alias', className: 'whitespace-nowrap', cell: (r) => r.alias_name ?? '—' },
+    { key: 'alias', header: 'Alias', cell: (r) => <ItemNamesCell names={r.names} /> },
     { key: 'gudang', header: 'Warehouse Location', className: 'whitespace-nowrap', cell: (r) => r.default_warehouse?.code ?? '—' },
     { key: 'rak', header: 'Rack Location', className: 'whitespace-nowrap', cell: (r) => r.default_location?.code ?? '—' },
     {

@@ -108,7 +108,7 @@ class ModuleStatsController extends Controller
                 ['key' => 'month', 'label' => 'PPB bulan ini', 'value' => $q()->where('tgl_ppb', '>=', $month)->distinct()->count('no_ppb'), 'to' => '/ppb'],
                 ['key' => 'open', 'label' => 'Barang belum dipesan', 'value' => $q()->whereIn('line_status', ['REQUESTED', 'SHORTAGE'])->count(), 'tone' => 'amber', 'to' => '/ppb'],
                 ['key' => 'draft', 'label' => 'Barang perlu PPB', 'value' => PpbDraftLine::whereNull('ppb_id')->whereHas('draft', fn ($d) => $d->where('status', 'DRAFT'))->count(), 'tone' => 'indigo', 'to' => '/ppb/drafts'],
-                ['key' => 'ready_po', 'label' => 'Siap di-PO', 'value' => PoDraftService::waiting()->count(), 'tone' => 'emerald', 'to' => '/purchase-orders/draft'],
+                ['key' => 'ready_po', 'label' => 'Siap di-PO', 'value' => PoDraftService::waiting()->count(), 'tone' => 'emerald', 'to' => '/purchase-orders/siap-po'],
             ],
             'trend' => ['label' => 'PPB per hari', 'points' => $this->days($today, $q()->where('tgl_ppb', '>=', $today->subDays(13)->toDateString())
                 ->selectRaw('tgl_ppb as d, COUNT(DISTINCT no_ppb) as c')->groupBy('tgl_ppb')->get()->mapWithKeys(fn ($r) => [substr((string) $r->d, 0, 10) => $r->c]))],
@@ -134,7 +134,7 @@ class ModuleStatsController extends Controller
             'kpis' => [
                 ['key' => 'month', 'label' => 'PO bulan ini', 'value' => $q()->where('date', '>=', $month)->count(), 'to' => '/purchase-orders'],
                 ['key' => 'value', 'label' => 'Nilai PO bulan ini', 'value' => (float) $q()->where('date', '>=', $month)->sum('total'), 'format' => 'rupiah', 'tone' => 'emerald'],
-                ['key' => 'ready_po', 'label' => 'Barang siap di-PO', 'value' => PoDraftService::waiting()->count(), 'tone' => 'indigo', 'to' => '/purchase-orders/draft'],
+                ['key' => 'ready_po', 'label' => 'Barang siap di-PO', 'value' => PoDraftService::waiting()->count(), 'tone' => 'indigo', 'to' => '/purchase-orders/siap-po'],
                 ['key' => 'open', 'label' => 'PO belum diterima penuh', 'value' => $q()->whereIn('status', ['APPROVED', 'SENT', 'DIBELI', 'PARTIAL_RECEIVED'])->count(), 'tone' => 'amber', 'to' => '/purchase-orders'],
             ],
             'trend' => ['label' => 'PO per hari', 'points' => $this->days($today, $q()->where('date', '>=', $today->subDays(13)->toDateString())
@@ -158,7 +158,7 @@ class ModuleStatsController extends Controller
             'kpis' => [
                 ['key' => 'month', 'label' => 'RI bulan ini', 'value' => $q()->where('tgl_ri', '>=', $month)->distinct()->count('no_ri'), 'to' => '/ri'],
                 ['key' => 'lines', 'label' => 'Baris barang diterima bulan ini', 'value' => $q()->where('tgl_ri', '>=', $month)->count(), 'tone' => 'emerald'],
-                ['key' => 'value', 'label' => 'Nilai diterima bulan ini', 'value' => (float) $q()->where('tgl_ri', '>=', $month)->sum(DB::raw('COALESCE(kuantitas, 0) * COALESCE(harga_satuan, 0)')), 'format' => 'rupiah', 'tone' => 'teal'],
+                ...(! \App\Support\Prices::purchase($request->user()) ? [] : [['key' => 'value', 'label' => 'Nilai diterima bulan ini', 'value' => (float) $q()->where('tgl_ri', '>=', $month)->sum(DB::raw('COALESCE(kuantitas, 0) * COALESCE(harga_satuan, 0)')), 'format' => 'rupiah', 'tone' => 'teal']]),
                 ['key' => 'waiting', 'label' => 'Menunggu diterima', 'value' => DB::table('purchase_order_items as i')->join('purchase_orders as p', 'p.id', '=', 'i.purchase_order_id')
                     ->whereNull('p.accurate_po_id')->whereIn('p.status', ['DIBELI', 'PARTIAL_RECEIVED'])->whereIn('i.line_status', ['PENDING', 'PARTIAL_RECEIVED'])->count(), 'tone' => 'amber', 'to' => '/ri'],
             ],

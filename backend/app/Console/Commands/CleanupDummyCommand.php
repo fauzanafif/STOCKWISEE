@@ -170,7 +170,16 @@ class CleanupDummyCommand extends Command
     private function checkMorphs(): void
     {
         $classTable = [];
-        foreach (DB::select('SELECT TABLE_NAME t, COLUMN_NAME c FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND COLUMN_NAME LIKE "%\_type"') as $col) {
+        // every *_type column (read through the schema builder: works on MySQL and PostgreSQL alike)
+        $typeColumns = [];
+        foreach (Schema::getTableListing(schemaQualified: false) as $t) {
+            foreach (Schema::getColumnListing($t) as $c) {
+                if (str_ends_with($c, '_type')) {
+                    $typeColumns[] = (object) ['t' => $t, 'c' => $c];
+                }
+            }
+        }
+        foreach ($typeColumns as $col) {
             $base = substr($col->c, 0, -5);
             if (str_starts_with($col->t, 'accurate_') || ! Schema::hasColumn($col->t, $base.'_id') || ! Schema::hasColumn($col->t, 'id')) {
                 continue;
@@ -240,10 +249,16 @@ class CleanupDummyCommand extends Command
 
     private function loadForeignKeys(): void
     {
-        $sql = 'SELECT k.TABLE_NAME t, k.COLUMN_NAME c, k.REFERENCED_TABLE_NAME rt, rc.DELETE_RULE d FROM information_schema.KEY_COLUMN_USAGE k
-                JOIN information_schema.REFERENTIAL_CONSTRAINTS rc ON rc.CONSTRAINT_NAME = k.CONSTRAINT_NAME AND rc.CONSTRAINT_SCHEMA = k.CONSTRAINT_SCHEMA
-                WHERE k.TABLE_SCHEMA = DATABASE() AND k.REFERENCED_TABLE_NAME IS NOT NULL';
-        foreach (DB::select($sql) as $r) {
+        // every single-column foreign key, its delete rule upper case as MySQL spells it (CASCADE, SET NULL, …)
+        $keys = [];
+        foreach (Schema::getTableListing(schemaQualified: false) as $t) {
+            foreach (Schema::getForeignKeys($t) as $fk) {
+                foreach ($fk['columns'] as $c) {
+                    $keys[] = (object) ['t' => $t, 'c' => $c, 'rt' => $fk['foreign_table'], 'd' => strtoupper((string) ($fk['on_delete'] ?? 'NO ACTION'))];
+                }
+            }
+        }
+        foreach ($keys as $r) {
             if (! Schema::hasColumn($r->t, 'id')) {
                 // a pivot without its own id: deleted through its parent's cascade, nothing real hangs on it
                 $this->pivots[$r->rt][] = ['table' => $r->t, 'column' => $r->c];

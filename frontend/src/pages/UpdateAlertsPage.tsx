@@ -1,3 +1,4 @@
+import { matchesWords } from '@/lib/search'
 import { useEffect, useMemo, useState } from 'react'
 import { CalendarClock, Eye, LogIn, Megaphone, Pencil, Plus, Repeat, ThumbsUp, Trash2, type LucideIcon } from 'lucide-react'
 import { apiErrorMessage } from '@/lib/api'
@@ -239,7 +240,7 @@ export function UpdateAlertsPage() {
 
   const rows = useMemo(() => {
     const q = search.trim().toLowerCase()
-    return (data ?? []).filter((a) => (!q || a.title.toLowerCase().includes(q) || a.message.toLowerCase().includes(q)) && (!status || a.status === status))
+    return (data ?? []).filter((a) => matchesWords(`${a.title} ${a.message}`, q) && (!status || a.status === status))
   }, [data, search, status])
 
   const openForm = (a: UpdateAlert | null) => { setEditing(a); setFormOpen(true) }

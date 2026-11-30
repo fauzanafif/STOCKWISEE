@@ -32,7 +32,7 @@ class MrpReportController extends Controller
             'done_30d' => MrpProduction::where('status', 'DONE')->where('done_at', '>=', $since)->count(),
             'output_30d' => MrpQty::num($output),
             'not_in_accurate' => MrpProduction::where('status', 'DONE')->whereNotNull('posting_batch')->whereNull('accurate_recorded_at')->count(),
-            'urgent_open' => MrpProduction::whereIn('status', ['DRAFT', 'CONFIRMED', 'IN_PROGRESS', 'TO_CLOSE'])->where('priority', 'URGENT')->count(),
+            'urgent_open' => MrpProduction::whereIn('status', ['DRAFT', 'WAITING', 'CONFIRMED', 'IN_PROGRESS', 'TO_CLOSE'])->where('priority', 'URGENT')->count(),
         ]]);
     }
 
@@ -126,15 +126,17 @@ class MrpReportController extends Controller
     public function items(Request $request): JsonResponse
     {
         $q = trim((string) $request->query('q', ''));
-        $rows = Item::query()->with('unit:id,code')->where('is_active', true)->where('product_kind', '!=', 'JASA')->whereNotNull('unit_id')
-            ->when($q !== '', fn ($w) => $w->where(fn ($x) => $x->where('code', 'like', "%{$q}%")->orWhere('description', 'like', "%{$q}%")))
-            ->orderBy('code')->limit(20)->get(['id', 'code', 'description', 'unit_id']);
+        // warehouse items only (active, not a service, with a unit), found as flexibly as in the Master Barang
+        $rows = Item::query()->with(['unit:id,code', 'defaultWarehouse:id,code', 'defaultLocation:id,code'])->where('is_active', true)->where('product_kind', '!=', 'JASA')->whereNotNull('unit_id')
+            ->smartNamed($q)
+            ->orderBy('code')->limit(30)->get(['id', 'code', 'description', 'unit_id', 'default_warehouse_id', 'default_location_id']);
         $stock = DB::table('inventory')->whereIn('item_id', $rows->pluck('id'))->groupBy('item_id')
-            ->selectRaw('item_id, SUM(actual_qty) a, SUM(reserved_qty) r, MAX(stock_known) k')->get()->keyBy('item_id');
+            ->selectRaw('item_id, SUM(actual_qty) a, SUM(reserved_qty) r, MAX(CASE WHEN stock_known THEN 1 ELSE 0 END) k')->get()->keyBy('item_id');
         $active = MrpBom::whereIn('item_id', $rows->pluck('id'))->where('status', 'ACTIVE')->pluck('id', 'item_id');
 
         return response()->json(['data' => $rows->map(fn (Item $i) => [
             'id' => $i->id, 'code' => $i->code, 'description' => $i->description, 'unit' => $i->unit?->code,
+            'location' => trim(implode(' · ', array_filter([$i->defaultWarehouse?->code, $i->defaultLocation?->code]))) ?: null,
             'available' => isset($stock[$i->id]) ? round((float) $stock[$i->id]->a - (float) $stock[$i->id]->r, 2) : 0.0,
             'stock_known' => (bool) ($stock[$i->id]->k ?? false), 'active_bom_id' => $active[$i->id] ?? null,
         ])]);

@@ -18,7 +18,8 @@ class ShareLinkAndRoutesTest extends TestCase
     public function test_share_base_is_the_address_the_app_was_opened_with_or_the_configured_one(): void
     {
         $this->actingAsRole('karyawan');
-        $this->getJson('http://192.168.2.41:8001/api/share-base')->assertOk()->assertJsonPath('data.base', 'http://192.168.2.41:8001')->assertJsonPath('data.local_only', false);
+        config(['stockwise.share_url' => null]); // not what this PC's .env says
+        $this->getJson('http://10.10.20.14:8001/api/share-base')->assertOk()->assertJsonPath('data.base', 'http://10.10.20.14:8001')->assertJsonPath('data.local_only', false);
         config(['stockwise.share_url' => 'http://stockwise.lan/']);
         $this->getJson('http://127.0.0.1:8001/api/share-base')->assertOk()->assertJsonPath('data.base', 'http://stockwise.lan');
     }

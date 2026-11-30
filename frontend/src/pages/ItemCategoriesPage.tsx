@@ -1,3 +1,4 @@
+import { matchesWords } from '@/lib/search'
 import { useEffect, useMemo, useState } from 'react'
 import { FolderTree, Pencil, Plus, Trash2 } from 'lucide-react'
 import { useAuth } from '@/auth/AuthContext'
@@ -86,7 +87,7 @@ export function ItemCategoriesPage() {
 
   const rows = useMemo(() => {
     const q = search.trim().toLowerCase()
-    return (data?.data ?? []).filter((c) => (!q || c.name.toLowerCase().includes(q) || (c.code_prefix ?? '').toLowerCase().includes(q))
+    return (data?.data ?? []).filter((c) => matchesWords(`${c.name} ${c.code_prefix ?? ''}`, q)
       && (!status || (status === '1') === c.is_active))
   }, [data, search, status])
   const unlisted = data?.unlisted ?? []

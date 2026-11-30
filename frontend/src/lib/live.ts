@@ -6,7 +6,7 @@ import { api } from '@/lib/api'
 const AREA_KEYS: Record<string, string[]> = {
   request: ['item-requests', 'reminders', 'module-stats', 'dashboard', 'npbg', 'ppb-drafts'],
   important: ['important-requests', 'reminders'],
-  purchasing: ['purchase-orders', 'po-draft-lines', 'ppb', 'ppb-drafts', 'item-requests', 'reminders', 'module-stats'],
+  purchasing: ['mrp', 'disassembly', 'sales-orders', 'purchase-orders', 'po-draft-lines', 'ppb', 'ppb-drafts', 'item-requests', 'reminders', 'module-stats'],
   notifications: ['notifications'],
   alerts: ['update-alerts'],
 }

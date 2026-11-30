@@ -44,6 +44,10 @@ return [
     | di STOCKWISE_OFFICE_IP_RANGES (pisahkan koma), mis. "103.10.20.0/24,103.10.21.5".
     | Default sudah mencakup jaringan lokal (LAN / localhost) untuk pengujian.
     */
+    // Proxies that may tell the visitor's IP (App\Http\Middleware\TrustProxies). Here loopback (Cloudflare Tunnel);
+    // on Google Cloud behind its load balancer e.g. "35.191.0.0/16,130.211.0.0/22" (Google's balancer ranges).
+    'trusted_proxies' => array_values(array_filter(array_map('trim', explode(',', (string) env('STOCKWISE_TRUSTED_PROXIES', '127.0.0.1,::1'))))),
+
     'office' => [
         'ip_ranges' => array_values(array_filter(array_map(
             'trim',
@@ -54,18 +58,6 @@ return [
         ))),
     ],
 
-    /*
-    |--------------------------------------------------------------------------
-    | Sync Agent logs (read-only, shown in Sync History → Log Agent)
-    |--------------------------------------------------------------------------
-    | Folder the Sync Agent writes sync.log / agent.log to (sync-service
-    | AGENT_LOG_PATH). Only ever read, never written, by Laravel.
-    */
-    'agent_log_path' => env('STOCKWISE_AGENT_LOG_PATH', 'D:\\01.STOCKWISE\\Logs'),
-
-    // Manual Sync Agent runs from the web (AgentRunController).
-    'agent_python' => env('STOCKWISE_AGENT_PYTHON', 'C:\\Users\\server-sig\\AppData\\Local\\Programs\\Python\\Python311\\python.exe'),
-    'agent_dir' => env('STOCKWISE_AGENT_DIR', 'D:\\01.STOCKWISE\\sync-service'),
 
     /*
     | Accurate sync (AccurateSyncService)
@@ -80,6 +72,9 @@ return [
 
     // the address shared links start with (request form, Cek Permintaan); empty = the server's LAN address
     'share_url' => env('STOCKWISE_SHARE_URL', ''),
+
+    // the flag file that takes STOCKWISE off the internet (BlockPublicTunnel); empty = storage/framework/public-access-off
+    'public_access_flag' => env('STOCKWISE_PUBLIC_ACCESS_FLAG', ''),
     // STOCKWISE stock is set to Accurate's qty after every sync (ACCURATE_SYNC
     // movements) while Accurate is the system of record — user decision 2026-09-26.
     'stock_follows_accurate' => (bool) env('STOCKWISE_STOCK_FOLLOWS_ACCURATE', true),
@@ -119,4 +114,16 @@ return [
     | Kept as a switch only so the old flow's tests can still exercise those pending documents.
     */
     'manual_npbg' => (bool) env('STOCKWISE_MANUAL_NPBG', false),
+
+    /*
+    | A counted receipt (1 KG = n PCS) this far from the average of the receipts before it is shown for review, once
+    | there are that many of them. A warning only: it never changes or refuses the count.
+    */
+    'conversion_warn_pct' => (float) env('STOCKWISE_CONVERSION_WARN_PCT', 25),
+    /*
+    | Every STOCKWISE PO is made from the Purchase Information: the vendor and price the Direktur picked there. Off only
+    | for the tests of the older quotation flow.
+    */
+    'po_requires_pi' => (bool) env('STOCKWISE_PO_REQUIRES_PI', true),
+    'conversion_warn_min_receipts' => (int) env('STOCKWISE_CONVERSION_WARN_MIN', 3),
 ];

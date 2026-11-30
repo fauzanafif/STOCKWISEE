@@ -9,6 +9,7 @@ use App\Models\User;
 use App\Services\Notifications\NotificationDispatcher;
 use App\Support\ItemRequestForms;
 use App\Support\Network\IpClassifier;
+use App\Support\RequestOrigin;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -283,8 +284,24 @@ class ItemRequestService
                 'verify_note' => trim((string) $note) !== '' ? mb_substr(trim((string) $note), 0, 1000) : null,
             ]);
             $taken = [];
+            $origin = RequestOrigin::of($request);
+            if (($origin['type'] ?? null) === RequestOrigin::SO && ($state = DB::table('sales_orders')->where('id', $origin['id'])->value('status')) !== 'CONFIRMED') {
+                throw ValidationException::withMessages(['status' => "{$origin['number']} sudah tidak berjalan ({$state}). Batalkan request ini."]);
+            }
             foreach ($open as $id => $line) {
                 $in = $lines[$id] ?? [];
+                // asked by a document (a Sales / production order): that item and unit, the warehouse does not swap them
+                if ($origin && $line->item_id) {
+                    $picked = array_map(fn ($p) => (int) ($p['item_id'] ?? 0), ! empty($in['items']) ? $in['items'] : [['item_id' => $in['item_id'] ?? $line->item_id]]);
+                    if (array_diff(array_filter($picked), [(int) $line->item_id]) !== []) {
+                        throw ValidationException::withMessages(["lines.{$id}.item_id" => self::fixedItem($origin, $line)]);
+                    }
+                    unset($in['unit']);
+                }
+                // one item of a Sales Order is one item of the master: its delivery is counted on it
+                if ($origin && ($origin['type'] ?? null) === RequestOrigin::SO && ! empty($in['items']) && count($in['items']) > 1) {
+                    throw ValidationException::withMessages(["lines.{$id}.item_id" => "\"{$line->requestedText()}\" dari {$origin['number']}: pilih satu barang saja. Kalau pesanannya beberapa barang, perbaiki di Sales Order-nya."]);
+                }
                 // several Master Produk items for one requested item: one line per item (split() below)
                 if (! empty($in['items']) && count($in['items']) > 1) {
                     $this->shortReason($line, $in);
@@ -320,8 +337,15 @@ class ItemRequestService
                     + ['decision' => 'NPBG', 'decided_by' => $admin->id, 'decided_at' => now()]);
                 $this->holdSerials($line, $item, $request, (array) ($in['serials'] ?? []), "lines.{$id}.serials", $taken);
                 $line->save();
+                if (($origin['type'] ?? null) === RequestOrigin::SO) {
+                    SalesOrderService::matched($line, $item);
+                }
             }
             $request->update(['status' => self::statusOf($request->lines()->get()), 'processed_by' => $admin->id, 'processed_at' => now()]);
+            // the Manager and the Direktur approved these very goods with the Sales Order: straight to the warehouse
+            if ($request->status === 'APPROVAL_MANAGER' && ($origin['type'] ?? null) === RequestOrigin::SO) {
+                app(ItemRequestApprovalService::class)->approvedBySale($request, $admin, $origin);
+            }
         });
 
         $request->refresh()->load('lines');
@@ -332,6 +356,12 @@ class ItemRequestService
             "Request {$request->number} diverifikasi", 'Status: '.ItemRequestApprovalService::label($request->status).'.', "/item-requests/{$request->id}");
 
         return $request;
+    }
+
+    /** Why the item of a line cannot be swapped. */
+    public static function fixedItem(array $origin, ItemRequestLine $line): string
+    {
+        return "{$line->requestedText()} ({$line->kode_barang}) mengikuti {$origin['label']} {$origin['number']}, barangnya tidak bisa diganti. Kalau barangnya salah, perbaiki di {$origin['label']}-nya.";
     }
 
     /** Locked and checked again: admin gudang may be verifying it at the same moment (then it is not cancelled). */

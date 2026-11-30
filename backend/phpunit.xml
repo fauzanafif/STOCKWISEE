@@ -23,12 +23,15 @@
         <env name="BCRYPT_ROUNDS" value="4"/>
         <env name="BROADCAST_CONNECTION" value="null"/>
         <env name="CACHE_STORE" value="array"/>
-        <!-- Fast local/CI loop on SQLite in-memory. For MySQL parity run:
-             php artisan test  (with DB_CONNECTION=mysql DB_DATABASE=stockwise_test in the env)
-             or  composer test:mysql  (see composer.json). -->
-        <env name="DB_CONNECTION" value="sqlite"/>
-        <env name="DB_DATABASE" value=":memory:"/>
-        <env name="DB_FOREIGN_KEYS" value="true"/>
+        <!-- Tests run on PostgreSQL, the database STOCKWISE runs on: database stockwise_test (made empty and
+             migrated by RefreshDatabase). Host / port / user / password can be overridden from the
+             environment, e.g. DB_PORT=5433 php artisan test -->
+        <env name="DB_CONNECTION" value="pgsql"/>
+        <env name="DB_HOST" value="127.0.0.1"/>
+        <env name="DB_PORT" value="5432"/>
+        <env name="DB_DATABASE" value="stockwise_test"/>
+        <env name="DB_USERNAME" value="postgres"/>
+        <env name="DB_PASSWORD" value=""/>
         <env name="DB_URL" value=""/>
         <!-- No Excel import during tests -->
         <env name="STOCKWISE_IMPORT_PATH" value="./tests/__no_imports__"/>
@@ -40,6 +43,10 @@
         <env name="FEATURE_GOODS_ISSUE_ENABLED" value="true"/>
         <!-- STOCKWISE data is kept through a sync in tests; StockwisePurgeTest turns Accurate-only mode on itself -->
         <env name="STOCKWISE_ACCURATE_ONLY" value="false"/>
+        <!-- never the live switch of this PC (storage/framework/public-access-off) -->
+        <env name="STOCKWISE_PUBLIC_ACCESS_FLAG" value="./tests/__public_access_off__"/>
+        <!-- never the share address of this PC's .env -->
+        <env name="STOCKWISE_SHARE_URL" value=""/>
         <env name="MAIL_MAILER" value="array"/>
         <env name="QUEUE_CONNECTION" value="sync"/>
         <env name="SESSION_DRIVER" value="array"/>

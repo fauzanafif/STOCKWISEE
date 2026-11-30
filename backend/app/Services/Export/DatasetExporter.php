@@ -97,7 +97,7 @@ class DatasetExporter
             $sheet->getStyle([1, $r, $lastColIdx, $r])->getAlignment()->setHorizontal('center');
             $r++;
 
-            $sheet->setCellValue([1, $r], 'Dicetak '.now()->format('d/m/Y H:i'));
+            $sheet->setCellValue([1, $r], 'Dicetak '.now()->timezone('Asia/Jakarta')->format('d/m/Y H:i'));
             $sheet->mergeCells([1, $r, $lastColIdx, $r]);
             $sheet->getStyle([1, $r, $lastColIdx, $r])->getFont()->setSize(9)->getColor()->setRGB('666666');
             $sheet->getStyle([1, $r, $lastColIdx, $r])->getAlignment()->setHorizontal('center');

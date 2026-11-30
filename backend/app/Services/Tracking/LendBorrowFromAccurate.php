@@ -39,7 +39,7 @@ class LendBorrowFromAccurate
 
     private const NPBG_NO = '/\b(?:NA|ATK)\/\d{2}\/[IVX]+\/\d{3}\b/u';
 
-    private const RI_NO = '/\bRI\/[A-Z]+\/\d{2}\/[IVX]+\/\d{3}\b/u';
+    private const RI_NO = '/\bRI\/[A-Z]+\/(?:\d{2}\/[IVX]+|[IVX]+\/\d{2})\/\d{3}\b/u';
 
     public function __construct(private readonly DocumentNumberService $numbers) {}
 
@@ -259,7 +259,7 @@ class LendBorrowFromAccurate
     {
         $out = [];
         foreach ($texts as $t) {
-            preg_match_all('/\b(?:RI\/[A-Z]+|NA|ATK)\/\d{2}\/[IVX]+\/\d{3}\b/u', mb_strtoupper((string) $t), $m);
+            preg_match_all('/\b(?:RI\/[A-Z]+|NA|ATK)\/(?:\d{2}\/[IVX]+|[IVX]+\/\d{2})\/\d{3}\b/u', mb_strtoupper((string) $t), $m);
             foreach ($m[0] as $no) {
                 $out[$no] = true;
             }

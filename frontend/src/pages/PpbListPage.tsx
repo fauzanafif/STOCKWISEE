@@ -91,10 +91,11 @@ const columns: Column<Ppb>[] = [
   },
 ]
 
+/** List Purchase Request. */
 export function PpbListPage() {
-  const navigate = useNavigate()
   const { hasPermission } = useAuth()
   const [formOpen, setFormOpen] = useState(false)
+  const navigate = useNavigate()
   // ?search=<no. dokumen> — opened from a document link elsewhere (DocLink)
   const [params] = useSearchParams()
   const urlSearch = params.get('search') ?? ''
@@ -149,25 +150,11 @@ export function PpbListPage() {
 
   return (
     <div className="space-y-4">
-      <PageHeader
-        title="Purchase Request"
-        subtitle="Purchase requests"
-        icon={<FileStack className="size-5" />}
-        actions={
-          <div className="flex flex-wrap items-center gap-2">
-            <ExportBar dataset="ppb" filters={activeFilters} filenameBase="ppb" viewPermission="report.ppb" columns={visibleKeys} />
-            {hasPermission('ppb.create') && (
-              <Button size="sm" onClick={() => setFormOpen(true)}>
-                <Plus className="size-4" />
-                Add Purchase Request
-              </Button>
-            )}
-          </div>
-        }
-      />
-
+      <PageHeader title="Purchase Request" icon={<FileStack className="size-5" />}
+        actions={hasPermission('ppb.create') && <Button size="sm" onClick={() => setFormOpen(true)}><Plus className="size-4" /> Add Purchase Request</Button>} />
       <FilterBar className="grid gap-2 sm:grid-cols-2 lg:flex lg:flex-wrap lg:items-end" end={<>
         {data && <span className="text-xs text-muted-foreground">{data.meta.total.toLocaleString('id-ID')} Purchase Request</span>}
+        <ExportBar dataset="ppb" filters={activeFilters} filenameBase="ppb" viewPermission="report.ppb" columns={visibleKeys} />
         <ColumnMenu columns={columns} hiddenCols={hiddenCols} onToggle={toggleCol} alwaysVisible={ALWAYS_VISIBLE} />
       </>}>
         <div className="sm:col-span-2 lg:w-72">
@@ -227,7 +214,6 @@ export function PpbListPage() {
         onRowClick={(r) => navigate(`/ppb/${r.id}`)}
         emptyText={hasFilters ? 'No Purchase Request for this filter.' : 'No Purchase Request data yet; run Accurate Sync.'}
       />
-
       <PpbFormModal open={formOpen} onClose={() => setFormOpen(false)} />
     </div>
   )

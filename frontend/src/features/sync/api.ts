@@ -1,10 +1,6 @@
-import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { toast } from '@/lib/notify'
+import { useQuery } from '@tanstack/react-query'
 import { api } from '@/lib/api'
 import type { Paginated } from '@/types/inventory'
-
-/** Shared key so any page's "Sync Accurate" button can be observed globally (see SyncProgressModal) without prop-drilling. */
-export const TRIGGER_SYNC_MUTATION_KEY = ['trigger-sync']
 
 /** Stable step keys written by AccurateSyncService::run() — translated here, not on the backend, so wording can change without touching sync logic. */
 export const SYNC_STEP_LABELS: Record<string, string> = {
@@ -92,19 +88,11 @@ export interface SyncLogFilters {
   search?: string
 }
 
+/** The last sync batch (an archive: the Accurate agent was removed, nothing runs any more). */
 export function useSyncStatus(enabled = true) {
-  // Poll as soon as ANY page's trigger button is pressed (mutation cache is
-  // global, so this fires even if that button lives on a different page than
-  // wherever useSyncStatus() is mounted) — not just once the batch already
-  // shows RUNNING, so a fresh page load doesn't miss the very first second.
-  const isTriggering = useIsMutating({ mutationKey: TRIGGER_SYNC_MUTATION_KEY }) > 0
-
   return useQuery({
     queryKey: ['sync', 'status'],
     queryFn: async () => (await api.get<{ data: SyncBatchRow | null }>('/api/sync/status')).data.data,
-    // 5s while a batch is RUNNING: every open tab of every user with
-    // sync.accurate.view polls this during a sync, on a single-threaded server.
-    refetchInterval: (query) => (isTriggering ? 1500 : query.state.data?.status === 'RUNNING' ? 5000 : false),
     enabled,
   })
 }
@@ -117,33 +105,6 @@ export function useSyncHistory(page: number) {
 }
 
 /** One Sync Agent run from sync.log — includes runs that never reached the API (failed before a batch started, or snapshot-only). */
-export interface AgentRun {
-  time: string
-  source: string
-  status: string
-  error: string | null
-}
-
-export interface AgentEvent {
-  time: string
-  level: 'INFO' | 'WARNING' | 'ERROR' | 'CRITICAL' | 'DEBUG'
-  message: string
-}
-
-export interface AgentLog {
-  runs: AgentRun[]
-  events: AgentEvent[]
-  log_available: boolean
-}
-
-export function useAgentLog() {
-  return useQuery({
-    queryKey: ['sync', 'agent-log'],
-    queryFn: async () => (await api.get<{ data: AgentLog }>('/api/sync/agent-log')).data.data,
-    refetchInterval: 60_000,
-  })
-}
-
 export function useSyncBatchDetail(id: number | null, filters: SyncLogFilters = {}) {
   return useQuery({
     queryKey: ['sync', 'history', 'detail', id, filters],
@@ -151,52 +112,4 @@ export function useSyncBatchDetail(id: number | null, filters: SyncLogFilters = 
     enabled: id != null,
     placeholderData: (prev) => prev,
   })
-}
-
-export function useTriggerSync() {
-  const qc = useQueryClient()
-  return useMutation({
-    mutationKey: TRIGGER_SYNC_MUTATION_KEY,
-    mutationFn: async () => (await api.post<{ data: SyncBatchRow }>('/api/sync/accurate')).data.data,
-    // Custom popup instead of the generic "Berhasil disimpan." — the pages
-    // that show useTriggerSync() also render a rich inline result box, so
-    // this keeps the popup a quick, useful summary rather than a duplicate.
-    meta: { successMessage: false },
-    onSuccess: (data) => {
-      qc.invalidateQueries({ queryKey: ['sync'] })
-      // RUNNING (202): processing continues in a background process on the
-      // server; SyncProgressModal follows it and announces the result.
-      if (data.status !== 'RUNNING') announceSyncResult(data)
-    },
-  })
-}
-
-/** Toast for a finished batch — used right away (already finished) or by SyncProgressModal once it finishes. */
-export function announceSyncResult(data: SyncBatchRow) {
-  if (data.status === 'FAILED') {
-    // The raw error_message is a backend exception string (SQL errors,
-    // connection failures, etc.) — not something a warehouse/purchasing
-    // user should see raw. Point them at Sync History instead of dumping it.
-    toast.error('Accurate sync failed. Try again shortly, or open Accurate Sync & History for details.')
-    return
-  }
-
-  // Only mention what actually happened — a wall of "Baru 0, Diperbarui 0,
-  // Dilewati 29238" for a routine no-op sync reads as noise, not information.
-  const changes = [
-    data.inserted_records > 0 && `${data.inserted_records} new records`,
-    data.updated_records > 0 && `${data.updated_records} updated`,
-    data.deleted_records > 0 && `${data.deleted_records} deleted`,
-  ].filter(Boolean)
-
-  if (data.status === 'PARTIAL') {
-    toast.warning(
-      `Sync finished with ${data.error_records} error` +
-        (changes.length ? ` (${changes.join(', ')})` : '') + '. Open Accurate Sync & History for details.'
-    )
-  } else if (changes.length === 0) {
-    toast.success('Sync finished — all data matches Accurate, no changes.')
-  } else {
-    toast.success(`Sync finished — ${changes.join(', ')}.`)
-  }
 }

@@ -38,7 +38,7 @@ class StockwisePurgeTest extends TestCase
 
         // a Request Barang given from stock (NPBG + stock out), a master item made here, a Restock draft
         $this->actingAsRole('karyawan');
-        $req = $this->postJson('/api/item-requests', ['lines' => [['deskripsi_barang' => 'barang', 'qty' => 2]]])->json('data');
+        $req = $this->postJson('/api/item-requests', ['needed_date' => '2026-12-31', 'lines' => [['deskripsi_barang' => 'barang', 'qty' => 2]]])->json('data');
         $this->actingAsRole('admin_gudang');
         $this->postJson('/api/items', ['code' => 'SW.1', 'description' => 'BUATAN STOCKWISE'])->assertCreated();
         $this->postJson("/api/item-requests/{$req['id']}/process", ['lines' => [$req['lines'][0]['id'] => ['item_id' => $item->id]]])->assertOk();

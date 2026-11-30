@@ -27,10 +27,10 @@ Monorepo:
 | 9 — Dashboard per peran (KPI + chart) | ✅ `docs/phase-9-report.md` |
 | 10 — Laporan & Export (Excel / CSV / PDF) | ✅ `docs/phase-10-report.md` |
 | 11 — Excel Klasik (replika 9 file Excel lama, isi data live) | ✅ `docs/legacy-excel-export.md` |
-| 12 — Accurate Sync Foundation (Firebird → MySQL) | ✅ `docs/sync-architecture.md` |
-| 13 — Deploy single-server produksi (192.168.2.41) | ✅ `docs/server-deployment-report.md` |
-| 14 — Sync Agent produksi: salin file GDB → staging → sync, proses latar belakang | ✅ `docs/sync-agent-security-report.md` |
-| 15 — Kelola Pengguna & Role, Ganti Password, Log Agen, Accurate Online | ✅ `docs/sync-agent-security-report.md` |
+| 12 — Accurate Sync Foundation (Firebird → MySQL) | 🗑️ Sync Agent & server lama dihapus 2026-11-28 (riwayat sync tetap sebagai arsip) |
+| 13 — Deploy single-server (server lama) | 🗑️ diganti build lokal 10.10.20.14 |
+| 14 — Sync Agent: salin file GDB → staging → sync | 🗑️ dihapus 2026-11-28 |
+| 15 — Kelola Pengguna & Role, Ganti Password | ✅ |
 
 > `migrate:fresh --seed` menjalankan import Excel penuh (~2–3 menit). Untuk reset cepat tanpa import:
 > `php artisan migrate:fresh && php artisan db:seed --class=SiteSeeder && php artisan db:seed --class=RbacSeeder && php artisan db:seed --class=UserSeeder`
@@ -38,20 +38,16 @@ Monorepo:
 > ⚠️ **Jangan pernah** menjalankan `migrate:fresh` / `db:seed` di server produksi — itu menghapus data.
 > `RbacSeeder` juga mengembalikan hak akses semua role bawaan ke default.
 
-## Produksi (server 192.168.2.41)
+## Server lokal (10.10.20.14)
 
-Satu server Windows menjalankan Accurate 5 (produksi), STOCKWISE, dan Sync Agent.
+STOCKWISE berjalan di PC ini; tidak ada lagi Sync Agent Accurate (dihapus 2026-11-28, kodenya masih ada di riwayat git).
 
 | Komponen | Keterangan |
 |---|---|
-| **Web STOCKWISE** | `http://192.168.2.41:8001` — bisa dibuka dari PC mana pun di jaringan kantor (IP, nama komputer, atau `localhost` di server) |
-| Service `STOCKWISE-Laravel` | `php artisan serve` port 8001 (NSSM, otomatis jalan saat server nyala, restart otomatis bila mati) |
-| Service `STOCKWISE-FirebirdStaging` | Firebird 2.5 staging, **hanya** `127.0.0.1:3050` (terpisah dari Firebird produksi) |
-| Service `MySQL84` | Database STOCKWISE, hanya `127.0.0.1:3306` |
-| Firebird produksi Accurate | `FirebirdServer25`, port **3051**, `D:\GUDANGSIG2025.GDB` — **tidak pernah diubah oleh STOCKWISE** |
-| Sync Agent | Task Scheduler (akun SYSTEM) — lihat [`sync-service/README.md`](sync-service/README.md) |
-| Log | `D:\01.STOCKWISE\Logs\` (agent, sync, web) dan `backend\storage\logs\laravel.log` |
-| Backup file saat deploy | `D:\01.STOCKWISE\Backup\` |
+| **Web STOCKWISE** | `http://10.10.20.14:8001` — `php artisan serve --port=8001` dari `backend/` (dijalankan `start-server.bat` saat login) |
+| Database | MySQL (Laragon) `stockwise`, `127.0.0.1:3306` |
+| Data Accurate | arsip saja: tabel `accurate_*` dan riwayat sync tetap ada, tidak diperbarui lagi |
+| Log | `backend\storage\logs\laravel.log` |
 
 ### Deploy perubahan UI
 

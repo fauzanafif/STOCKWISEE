@@ -1,7 +1,7 @@
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { Layers, Plus, X } from 'lucide-react'
 import { useAuth } from '@/auth/AuthContext'
-import { BOM_STATUS, fmtDate, useBoms, type Bom } from '@/features/mrp/api'
+import { BOM_STATUS, fmtDate, fmtQty, useBoms, type Bom } from '@/features/mrp/api'
 import { BomStatusBadge } from '@/components/mrp/MrpParts'
 import { PageHeader } from '@/components/PageHeader'
 import { DataTable, type Column } from '@/components/DataTable'
@@ -19,6 +19,7 @@ const columns: Column<Bom>[] = [
   },
   { key: 'code', header: 'BoM', cell: (b) => <div className="leading-tight"><div className="whitespace-nowrap text-[13px]">{b.code}</div><div className="text-xs text-muted-foreground">{b.name}</div></div> },
   { key: 'rev', header: 'Revision', className: 'text-right', cell: (b) => <span className="tabular-nums">{b.revision}</span> },
+  { key: 'output', header: 'Makes', className: 'text-right', cell: (b) => <span className="whitespace-nowrap tabular-nums">{fmtQty(b.output_qty)} {b.base_unit}</span> },
   { key: 'lines', header: 'Components', className: 'text-right', cell: (b) => <span className="tabular-nums">{b.lines_count}</span> },
   { key: 'eff', header: 'Effective', cell: (b) => <span className="whitespace-nowrap text-muted-foreground">{fmtDate(b.effective_date)}</span> },
   { key: 'status', header: 'Status', cell: (b) => <BomStatusBadge status={b.status} /> },
@@ -54,7 +55,7 @@ export function BomListPage() {
         {rows.map((b) => (
           <button key={b.id} type="button" onClick={() => navigate(`/mrp/boms/${b.id}`)} className="block w-full rounded-lg border bg-card p-3 text-left active:bg-muted/50">
             <div className="flex items-start justify-between gap-2">
-              <div className="min-w-0"><div className="font-medium">{b.product_name}</div><div className="text-xs text-muted-foreground">{b.code} · rev {b.revision} · {b.lines_count} components</div></div>
+              <div className="min-w-0"><div className="font-medium">{b.product_name}</div><div className="text-xs text-muted-foreground">{b.code} · rev {b.revision} · makes {fmtQty(b.output_qty)} {b.base_unit} · {b.lines_count} components</div></div>
               <BomStatusBadge status={b.status} />
             </div>
           </button>

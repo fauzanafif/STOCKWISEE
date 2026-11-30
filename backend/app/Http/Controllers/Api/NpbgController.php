@@ -35,11 +35,12 @@ class NpbgController extends Controller
         $query = Npbg::query()->select('npbg.*')->withCount('verifications')->with('latestVerification')
             ->addSelect(['kembali_bekas_status' => self::kembaliBekasStatus()]);
 
-        if ($s = $request->string('search')->trim()->value()) {
+        foreach (\App\Support\LooseSearch::words($request->string('search')->value()) as $s) {
             $query->where(function ($q) use ($s) {
                 $q->where('no_npbg', 'like', "%{$s}%")
                     ->orWhere('kode_barang', 'like', "%{$s}%")
                     ->orWhereLoose('deskripsi_barang', $s)
+                    ->orWhereIn('kode_barang', \App\Models\ItemAlias::itemCodes($s))
                     ->orWhere('peminta', 'like', "%{$s}%")
                     ->orWhere('lokasi_rak', 'like', "%{$s}%")
                     ->orWhere('no_seri', 'like', "%{$s}%")

@@ -25,7 +25,7 @@ class MaintenanceController extends Controller
     {
         $query = MaintenanceOrder::query()->with('asset:id,code,name')->withCount('subs')->latest('report_date')->latest('id');
         $request->whenFilled('status', fn ($v) => $query->where('status', strtoupper((string) $v)));
-        if ($s = $request->string('search')->trim()->value()) {
+        foreach (\App\Support\LooseSearch::words($request->string('search')->value()) as $s) {
             $query->where(fn ($q) => $q->where('number', 'like', "%{$s}%")->orWhere('nopol_raw', 'like', "%{$s}%")->orWhere('problem_summary', 'like', "%{$s}%"));
         }
         $page = $query->paginate(min((int) $request->integer('per_page', 20), 100))->withQueryString();
@@ -45,7 +45,7 @@ class MaintenanceController extends Controller
             ->select('s.*', 'o.number', 'o.nopol_raw as order_nopol', 'w.name as workshop_name')
             ->orderByDesc('s.sheet_no')->orderByDesc('s.id');
         $request->whenFilled('status', fn ($v) => $query->where('s.status', strtoupper(str_replace('-', '_', (string) $v))));
-        if ($q = $request->string('search')->trim()->value()) {
+        foreach (\App\Support\LooseSearch::words($request->string('search')->value()) as $q) {
             $query->where(fn ($w) => $w->where('o.number', 'like', "%{$q}%")->orWhere('s.nopol_raw', 'like', "%{$q}%")
                 ->orWhere('o.nopol_raw', 'like', "%{$q}%")->orWhere('s.problem_detail', 'like', "%{$q}%")
                 ->orWhere('s.workshop_raw', 'like', "%{$q}%")->orWhere('s.npbg_no', 'like', "%{$q}%")

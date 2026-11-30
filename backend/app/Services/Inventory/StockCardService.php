@@ -91,9 +91,11 @@ class StockCardService
     public function pdf(StockCard|iterable $cards, ?string $title = null): string
     {
         File::ensureDirectoryExists(storage_path('app/tmp-pdf'));
-        $chrome = config('stockwise.chrome_path');
-        if (! $chrome || ! is_file($chrome)) {
-            throw new RuntimeException('Google Chrome tidak ditemukan di server (stockwise.chrome_path) — PDF tidak bisa dibuat.');
+        // the configured browser, else Chrome / Chromium where Linux servers (Google Cloud) put them
+        $chrome = collect([config('stockwise.chrome_path'), '/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/google-chrome', '/usr/bin/google-chrome-stable'])
+            ->first(fn ($p) => $p && is_file($p));
+        if (! $chrome) {
+            throw new RuntimeException('Google Chrome / Chromium tidak ditemukan di server (STOCKWISE_CHROME_PATH) — PDF tidak bisa dibuat.');
         }
         // folders an earlier run could not remove (Chrome still held its profile)
         foreach (File::directories(storage_path('app/tmp-pdf')) as $old) {
@@ -110,10 +112,12 @@ class StockCardService
             file_put_contents("$dir/card.html", $this->html($cards, $title));
             $process = new Process([
                 // --headless (not =new): on this server only this mode writes the PDF
-                $chrome, '--headless', '--disable-gpu', '--no-sandbox', '--no-first-run', '--no-pdf-header-footer',
-                '--user-data-dir='.$dir.'/profile', '--print-to-pdf='.$dir.'/card.pdf', 'file:///'.str_replace('\\', '/', $dir).'/card.html',
+                // --disable-dev-shm-usage: on a Linux server /dev/shm is small and Chrome crashed without it
+                $chrome, '--headless', '--disable-gpu', '--no-sandbox', '--disable-dev-shm-usage', '--no-first-run', '--no-pdf-header-footer',
+                '--user-data-dir='.$dir.'/profile', '--print-to-pdf='.$dir.'/card.pdf', 'file://'.(str_starts_with($dir, '/') ? '' : '/').str_replace('\\', '/', $dir).'/card.html', // file:///C:/… on Windows, file:///var/… on Linux
             ]);
-            $process->setTimeout(60)->run();
+            // a writable home for Chrome (the web server's own, e.g. /var/www, is not): it crashes without one
+            $process->setEnv(['HOME' => $dir])->setTimeout(60)->run();
             // Chrome may finish writing just after its launcher returned
             for ($i = 0; $i < 60 && (! is_file("$dir/card.pdf") || filesize("$dir/card.pdf") === 0); $i++) {
                 usleep(500_000);

@@ -1,0 +1,436 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\Customer;
+use App\Models\Item;
+use App\Models\ItemRequest;
+use App\Models\SalesOrder;
+use App\Models\Unit;
+use App\Models\User;
+use App\Models\Warehouse;
+use App\Services\Inventory\StockLedgerService;
+use Database\Seeders\RbacSeeder;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
+use Laravel\Sanctum\Sanctum;
+use Tests\TestCase;
+
+/**
+ * Sales Quotation → Direktur approval → customer confirmation / PO → one Sales Order → warehouse → delivery / backorder.
+ * Sales Information is a reference beside it.
+ */
+class SalesQuotationTest extends TestCase
+{
+    use RefreshDatabase;
+
+    protected $seed = true;
+
+    protected $seeder = RbacSeeder::class;
+
+    private Item $pen;
+
+    private Item $book;
+
+    private Customer $customer;
+
+    private User $sales;
+
+    private const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        Storage::fake('local');
+        Cache::flush();
+        config(['stockwise.stockwise_ledger_since' => now()->subDay()->toDateTimeString()]);
+        $pcs = Unit::factory()->create(['code' => 'PCS']);
+        $wh = Warehouse::factory()->create()->id;
+        $this->pen = Item::factory()->create(['code' => 'PEN.001', 'description' => 'PULPEN', 'unit_id' => $pcs->id, 'is_active' => true]);
+        $this->book = Item::factory()->create(['code' => 'BUK.001', 'description' => 'BUKU', 'unit_id' => $pcs->id, 'is_active' => true]);
+        foreach ([$this->pen, $this->book] as $i) {
+            app(StockLedgerService::class)->openingBalance($i->id, $wh, 50);
+        }
+        $this->customer = Customer::create(['name' => 'PT PELANGGAN', 'is_active' => true]);
+        $this->sales = $this->actingAsRole('sales', ['name' => 'SARI']);
+    }
+
+    private function payload(array $extra = []): array
+    {
+        return $extra + ['customer_id' => $this->customer->id, 'quotation_date' => now()->toDateString(), 'valid_until' => now()->addDays(14)->toDateString(),
+            'ppn_rate' => 11, 'payment_terms' => 'Net 30', 'delivery_terms' => 'Franco gudang pelanggan', 'delivery_method' => 'DELIVERY', 'lines' => [
+                ['item_id' => $this->pen->id, 'qty' => 10, 'price' => 5000, 'discount_pct' => 10],
+                ['item_id' => $this->book->id, 'qty' => 2, 'price' => 20000],
+                ['line_type' => 'TEXT', 'description' => 'Ongkos kirim', 'qty' => 1, 'unit' => 'LOT', 'price' => 15000],
+            ]];
+    }
+
+    private function asSales(): void
+    {
+        Sanctum::actingAs($this->sales);
+    }
+
+    /** @return array{0:int, 1:string} a submitted and approved quotation */
+    private function approvedQuotation(array $extra = []): array
+    {
+        $this->asSales();
+        $q = $this->postJson('/api/sales-quotations', $this->payload($extra))->assertCreated()->json('data');
+        $at = "/api/sales-quotations/{$q['id']}";
+        $this->postJson("{$at}/submit")->assertOk();
+        $this->actingAsRole('direktur');
+        $this->postJson("{$at}/decide", ['action' => 'APPROVE', 'note' => 'ok'])->assertOk()->assertJsonPath('data.status', 'APPROVED');
+        $this->asSales();
+
+        return [$q['id'], $at];
+    }
+
+    private function uploadPo(string $at): void
+    {
+        $this->post("{$at}/attachments", ['kind' => 'PO', 'files' => [UploadedFile::fake()->create('PO-77.pdf', 50, 'application/pdf')]], ['Accept' => 'application/json'])->assertOk();
+    }
+
+    /** the customer's PO as the quotation says it, with $change applied to some lines (by item code / TEXT) */
+    private function poLines(string $at, array $change = []): array
+    {
+        return collect($this->getJson($at)->json('data.lines'))->mapWithKeys(fn ($l) => [$l['id'] => ($change[$l['item_code'] ?? 'TEXT'] ?? []) + ['qty' => $l['qty'], 'price' => $l['price']]])->all();
+    }
+
+    private function checkPo(string $at, array $change = [], array $extra = [])
+    {
+        return $this->postJson("{$at}/check-po", $extra + ['po_number' => 'PO-77', 'po_date' => now()->toDateString(), 'customer_matches' => true, 'terms_match' => true, 'lines' => $this->poLines($at, $change)]);
+    }
+
+    /** @return array{0:int, 1:string, 2:int, 3:string} quotation, its url, the Sales Order, its url */
+    private function confirmed(): array
+    {
+        [$id, $at] = $this->approvedQuotation();
+        $this->uploadPo($at);
+        $this->checkPo($at)->assertOk()->assertJsonPath('data.po.status', 'VERIFIED');
+        $so = $this->postJson("{$at}/confirm", ['delivery_date' => now()->addDays(3)->toDateString()])->assertCreated()->json('data');
+
+        return [$id, $at, $so['id'], "/api/sales-orders/{$so['id']}"];
+    }
+
+    // ------------------------------------------------------------------ SQ
+
+    public function test_a_quotation_is_created_with_items_and_text_lines_and_checked(): void
+    {
+        $q = $this->postJson('/api/sales-quotations', $this->payload())->assertCreated()->json('data');
+        $this->assertMatchesRegularExpression('#^SQ/[IVX]+/\d{2}/001$#', $q['number']);
+        $this->assertSame(['DRAFT', 0, ['ITEM', 'ITEM', 'TEXT']], [$q['status'], $q['revision'], array_column($q['lines'], 'line_type')]);
+        $this->assertEquals([45000, 40000, 15000], array_column($q['lines'], 'line_total'));
+        $this->assertEquals([100000, 11000, 111000], [$q['subtotal'], $q['ppn_amount'], $q['total']]);
+        $line = fn (array $l) => $this->payload(['lines' => [$l + ['item_id' => $this->pen->id, 'qty' => 1, 'price' => 1]]]);
+        $this->postJson('/api/sales-quotations', $line(['qty' => 0]))->assertStatus(422);
+        $this->postJson('/api/sales-quotations', $line(['price' => -1]))->assertStatus(422);
+        $this->postJson('/api/sales-quotations', $line(['price' => null]))->assertStatus(422);
+        $this->postJson('/api/sales-quotations', $line(['discount_pct' => 101]))->assertStatus(422);
+        $this->postJson('/api/sales-quotations', $line(['unit' => 'XXX']))->assertStatus(422);
+        $this->postJson('/api/sales-quotations', $line(['item_id' => 999999]))->assertStatus(422); // only the Product Master
+        $this->postJson('/api/sales-quotations', $this->payload(['lines' => [['line_type' => 'TEXT', 'description' => ' ', 'qty' => 1, 'price' => 1]]]))->assertStatus(422);
+        $this->postJson('/api/sales-quotations', $this->payload(['ppn_rate' => 5]))->assertStatus(422);
+        $this->postJson('/api/sales-quotations', $this->payload(['valid_until' => now()->subDay()->toDateString()]))->assertStatus(422);
+        $this->postJson('/api/sales-quotations', $this->payload(['lines' => [['item_id' => $this->pen->id, 'qty' => 1, 'price' => 1], ['item_id' => $this->pen->id, 'qty' => 1, 'price' => 1]]]))->assertStatus(422);
+        // edited while a draft
+        $this->putJson("/api/sales-quotations/{$q['id']}", $this->payload(['ppn_rate' => 0]))->assertOk()->assertJsonPath('data.total', 100000);
+        $this->getJson('/api/sales-quotations?search=pulpen+pelanggan')->assertOk()->assertJsonPath('meta.total', 1);
+    }
+
+    public function test_it_is_locked_once_submitted_and_only_the_direktur_decides(): void
+    {
+        $q = $this->postJson('/api/sales-quotations', $this->payload())->json('data');
+        $at = "/api/sales-quotations/{$q['id']}";
+        $this->postJson("{$at}/confirm")->assertStatus(422); // not before the approval
+        $this->postJson("{$at}/submit", ['note' => 'pelanggan lama'])->assertOk()->assertJsonPath('data.status', 'WAITING');
+        $this->putJson($at, $this->payload(['lines' => [['item_id' => $this->pen->id, 'qty' => 10, 'price' => 1]]]))->assertStatus(422);
+        $this->postJson("{$at}/decide", ['action' => 'APPROVE'])->assertForbidden(); // Sales does not approve
+        $this->actingAsRole('manager');
+        $this->postJson("{$at}/decide", ['action' => 'APPROVE'])->assertForbidden();
+        $this->getJson($at)->assertOk(); // Management reads it
+
+        $this->actingAsRole('direktur');
+        $inbox = $this->getJson('/api/approvals/purchasing')->assertOk()->json('data.sq');
+        $this->assertSame([$q['number'], 111000.0], [$inbox[0]['number'], (float) $inbox[0]['total']]);
+        $this->postJson("{$at}/decide", ['action' => 'REVISION'])->assertStatus(422); // what to revise is said
+        $this->postJson("{$at}/decide", ['action' => 'REVISION', 'note' => 'diskon pulpen terlalu besar'])->assertOk()->assertJsonPath('data.status', 'REVISION');
+        $this->asSales();
+        $this->assertSame('diskon pulpen terlalu besar', $this->getJson($at)->json('data.decision.note'));
+        $this->putJson($at, $this->payload(['lines' => [['item_id' => $this->pen->id, 'qty' => 10, 'price' => 5000, 'discount_pct' => 5]]]))->assertOk();
+        $this->postJson("{$at}/submit")->assertOk();
+        $this->actingAsRole('direktur');
+        $this->postJson("{$at}/decide", ['action' => 'REJECT'])->assertStatus(422);
+        $done = $this->postJson("{$at}/decide", ['action' => 'REJECT', 'note' => 'harga di bawah modal'])->assertOk()->assertJsonPath('data.status', 'REJECTED')->json('data');
+        $this->assertSame(['REJECTED', 'harga di bawah modal'], [$done['decision']['value'], $done['decision']['note']]);
+        $this->postJson("{$at}/decide", ['action' => 'APPROVE'])->assertStatus(422); // decided once
+        $this->asSales();
+        $this->postJson("{$at}/confirm")->assertStatus(422)->assertSeeText('ditolak');
+    }
+
+    public function test_the_warehouse_and_others_never_see_quotations_or_sales_information(): void
+    {
+        [, $at] = $this->approvedQuotation();
+        foreach (['admin_gudang', 'karyawan', 'purchasing'] as $role) {
+            $this->actingAsRole($role);
+            $this->getJson($at)->assertForbidden();
+            $this->getJson('/api/sales-quotations')->assertForbidden();
+            $this->getJson('/api/sales-information')->assertForbidden();
+            $this->postJson('/api/sales-quotations', $this->payload())->assertForbidden();
+        }
+        $this->actingAsRole('direktur');
+        $this->postJson('/api/sales-quotations', $this->payload())->assertForbidden(); // approves, does not sell
+        $this->postJson('/api/sales-information', ['kind' => 'NOTE', 'title' => 'x'])->assertForbidden();
+    }
+
+    // ------------------------------------------------------------------ the customer's PO
+
+    public function test_the_customers_po_is_checked_against_the_approved_version(): void
+    {
+        [$id, $at] = $this->approvedQuotation();
+        $this->checkPo($at)->assertStatus(422)->assertJsonValidationErrors('files'); // the PO document first
+        $this->uploadPo($at);
+        $this->checkPo($at, [], ['po_date' => now()->addDay()->toDateString()])->assertStatus(422);
+
+        // every kind of difference is listed, none accepted silently
+        $bad = $this->checkPo($at, ['PEN.001' => ['qty' => 8], 'BUK.001' => ['price' => 18000], 'TEXT' => ['qty' => '']], ['customer_matches' => false, 'terms_match' => false, 'extra_items' => 'Penghapus 5 pcs'])
+            ->assertOk()->assertJsonPath('data.po.status', 'MISMATCH')->json('data');
+        $this->assertEqualsCanonicalizing(['CUSTOMER', 'TERMS', 'QTY', 'PRICE', 'MISSING', 'EXTRA'], array_column($bad['po']['differences'], 'type'));
+        $this->assertFalse($bad['can']['confirm']);
+        $this->assertStringContainsString('PO pelanggan berbeda', implode(' ', $bad['blockers']));
+        $this->postJson("{$at}/confirm")->assertStatus(422);
+        $this->assertSame(0, SalesOrder::count());
+
+        // checked again once it matches
+        $this->checkPo($at)->assertOk()->assertJsonPath('data.po.status', 'VERIFIED')->assertJsonPath('data.can.confirm', true)->assertJsonPath('data.po.differences', []);
+    }
+
+    public function test_an_expired_or_declined_quotation_is_not_confirmed(): void
+    {
+        [$id, $at] = $this->approvedQuotation();
+        $this->uploadPo($at);
+        $this->checkPo($at)->assertOk();
+        DB::table('sales_quotations')->where('id', $id)->update(['valid_until' => now()->subDay()->toDateString()]);
+        $this->getJson($at)->assertJsonPath('data.status', 'EXPIRED');
+        $this->assertSame(1, $this->getJson('/api/sales-quotations?status=EXPIRED')->json('meta.total'));
+        $this->postJson("{$at}/confirm")->assertStatus(422)->assertSeeText('berlaku');
+
+        [, $at2] = $this->approvedQuotation();
+        $this->postJson("{$at2}/respond", ['response' => 'DECLINED', 'name' => 'Ibu Sinta', 'note' => 'harga kompetitor lebih murah'])->assertOk()->assertJsonPath('data.customer_response.value', 'DECLINED');
+        $this->postJson("{$at2}/respond", ['response' => 'ACCEPTED', 'name' => 'Ibu Sinta'])->assertStatus(422); // once
+        $this->uploadPo($at2);
+        $this->checkPo($at2)->assertStatus(422);
+    }
+
+    public function test_a_changed_approved_quotation_is_never_confirmed(): void
+    {
+        [$id, $at] = $this->approvedQuotation();
+        $this->uploadPo($at);
+        $this->checkPo($at)->assertOk();
+        // a price changed behind the approval (not through the app): the fingerprint no longer matches
+        DB::table('sales_quotation_lines')->where('sales_quotation_id', $id)->where('item_id', $this->pen->id)->update(['price' => 4000]);
+        $this->postJson("{$at}/confirm")->assertStatus(422)->assertSeeText('berubah setelah disetujui');
+    }
+
+    // ------------------------------------------------------------------ to the Sales Order and the warehouse
+
+    public function test_confirmed_it_makes_one_sales_order_that_inherits_it_and_moves_no_stock(): void
+    {
+        [$id, $at, $soId, $so] = $this->confirmed();
+        $this->postJson("{$at}/confirm")->assertStatus(422); // one quotation, one Sales Order
+        $this->assertSame(1, SalesOrder::count());
+        $order = $this->getJson($so)->assertOk()->json('data');
+        $this->assertSame(['CONFIRMED', 'PO-77', 'Net 30', $id, false, false], [$order['status'], $order['customer_po'], $order['payment_terms'], $order['quotation']['id'], $order['legacy'], $order['review_required']]);
+        $this->assertEquals([5000, 20000, 15000], array_column($order['lines'], 'price'));
+        $this->assertEquals([111000], [$order['total']]);
+        $this->assertSame([false, false, true], array_column($order['lines'], 'non_stock'));
+        $this->assertEquals([50, 50], [$order['lines'][0]['available'], $order['lines'][1]['available']]);
+        $this->getJson($at)->assertJsonPath('data.status', 'CONFIRMED')->assertJsonPath('data.order.id', $soId);
+
+        // the SO made no stock move; the warehouse got one Item Request, without the text line
+        $this->assertEquals(50, DB::table('inventory')->where('item_id', $this->pen->id)->value('actual_qty'));
+        $ir = $order['requests'][0];
+        $lines = DB::table('item_request_lines')->where('item_request_id', $ir['id'])->get();
+        $this->assertEqualsCanonicalizing([$this->pen->id, $this->book->id], $lines->pluck('item_id')->all());
+        $this->assertSame(['Penjualan', 'PT PELANGGAN'], [ItemRequest::find($ir['id'])->npbg_tipe, ItemRequest::find($ir['id'])->npbg_pelanggan]);
+        // the warehouse sees the order and what to ship, not the prices
+        $this->actingAsRole('admin_gudang');
+        $seen = $this->getJson($so)->assertOk()->json('data');
+        $this->assertSame([null, null], [$seen['total'], $seen['lines'][0]['price']]);
+    }
+
+    public function test_it_is_delivered_in_part_through_the_ledger_and_the_rest_is_a_backorder(): void
+    {
+        [, , , $so] = $this->confirmed();
+        $ir = $this->getJson($so)->json('data.requests.0');
+        $this->actingAsRole('admin_gudang');
+        $req = $this->getJson("/api/item-requests/{$ir['id']}")->json('data');
+        $this->postJson("/api/item-requests/{$ir['id']}/process", ['lines' => collect($req['lines'])->mapWithKeys(fn ($l) => [$l['id'] => ['item_id' => $l['item_id']]])->all()])->assertOk();
+        $req = $this->getJson("/api/item-requests/{$ir['id']}")->assertOk()->json('data');
+        $f = $req['fulfillments'][0];
+        $penLine = collect($req['lines'])->firstWhere('item_id', $this->pen->id)['id'];
+        // the warehouse has 4 pens ready now: the Delivery Order is fixed at 4, the rest stays open
+        $quantities = collect($f['lines'])->mapWithKeys(fn ($fl) => [$fl['id'] => $fl['line_id'] === $penLine ? 4 : $fl['qty']])->all();
+        $this->postJson("/api/item-requests/{$ir['id']}/fulfillments/{$f['id']}/confirm", ['quantities' => $quantities])->assertOk();
+        $at = "/api/item-requests/{$ir['id']}/fulfillments/{$f['id']}/handover";
+        $this->postJson($at, ['photo' => self::PNG, 'signature' => self::PNG, 'received_by' => 'Budi (driver)'])->assertOk();
+        $this->postJson($at, ['photo' => self::PNG, 'signature' => self::PNG, 'received_by' => 'Budi (driver)'])->assertStatus(422); // posted once
+
+        // only what was handed over left, through the Stock Ledger
+        $this->assertEquals(46, DB::table('inventory')->where('item_id', $this->pen->id)->value('actual_qty'));
+        $this->assertEquals(48, DB::table('inventory')->where('item_id', $this->book->id)->value('actual_qty'));
+        $this->asSales();
+        $order = $this->getJson($so)->assertJsonPath('data.delivery', 'PARTIAL')->json('data');
+        $this->assertEquals([4, 2], [$order['lines'][0]['issued'], $order['lines'][1]['issued']]);
+
+        // the rest: when that request is done with what is left, a backorder is asked for the 6 pens only
+        DB::table('item_requests')->where('id', $ir['id'])->update(['status' => 'SELESAI']);
+        $this->assertTrue($this->getJson($so)->json('data.can_request'));
+        $back = $this->postJson("{$so}/request-goods")->assertCreated()->json('data');
+        $this->assertEquals([[$this->pen->id, 6.0]], DB::table('item_request_lines')->where('item_request_id', $back['id'])->get()->map(fn ($l) => [$l->item_id, (float) $l->qty])->all());
+    }
+
+    // ------------------------------------------------------------------ revisions
+
+    public function test_a_revision_keeps_the_old_version_shows_the_changes_and_needs_the_direktur_again(): void
+    {
+        [$id, $at] = $this->approvedQuotation();
+        $this->putJson($at, $this->payload())->assertStatus(422); // an approved version is never edited
+        $this->postJson("{$at}/revise")->assertStatus(422); // a reason is needed
+        $rev = $this->postJson("{$at}/revise", ['reason' => 'pelanggan minta 12 pulpen'])->assertCreated()->json('data');
+        $this->assertSame([1, 'DRAFT', $id], [$rev['revision'], $rev['status'], $rev['previous_id']]);
+        $this->assertStringEndsWith('Rev.1', $rev['label']);
+        $this->postJson("{$at}/revise", ['reason' => 'lagi'])->assertStatus(422); // one revision at a time
+        // the old version cannot be used while it is revised
+        $this->uploadPo($at);
+        $this->checkPo($at)->assertStatus(422);
+        $this->postJson("{$at}/confirm")->assertStatus(422);
+
+        $new = "/api/sales-quotations/{$rev['id']}";
+        $lines = $this->payload()['lines'];
+        $lines[0]['qty'] = 12;
+        $changed = $this->putJson($new, $this->payload(['lines' => $lines]))->assertOk()->json('data');
+        $this->assertContains('PEN.001 PULPEN', array_column($changed['changes'], 'field'));
+        $this->assertContains('Total', array_column($changed['changes'], 'field'));
+        $this->postJson("{$new}/confirm")->assertStatus(422); // not approved yet
+        $this->postJson("{$new}/submit")->assertOk();
+        $this->actingAsRole('direktur');
+        $this->postJson("{$new}/decide", ['action' => 'APPROVE'])->assertOk();
+        $this->asSales();
+        // the old version stays as it was, superseded
+        $old = $this->getJson($at)->json('data');
+        $this->assertSame(['SUPERSEDED', 10.0], [$old['status'], (float) $old['lines'][0]['qty']]);
+        $this->assertSame(['SUPERSEDED', 'APPROVED'], array_column($this->getJson($new)->json('data.versions'), 'status'));
+        $this->assertSame(1, $this->getJson('/api/sales-quotations')->json('meta.total')); // one quotation, its latest version
+        $this->checkPo($new)->assertOk()->assertJsonPath('data.po.status', 'VERIFIED');
+        $so = $this->postJson("{$new}/confirm")->assertCreated()->json('data');
+        $this->assertEquals(12, DB::table('sales_order_lines')->where('sales_order_id', $so['id'])->where('item_id', $this->pen->id)->value('qty'));
+    }
+
+    public function test_a_revision_after_the_order_holds_it_until_applied_and_keeps_its_original_reference(): void
+    {
+        [$id, $at, $soId, $so] = $this->confirmed();
+        $ir = $this->getJson($so)->json('data.requests.0');
+        $rev = $this->postJson("{$at}/revise", ['reason' => 'harga buku naik'])->assertCreated()->json('data');
+        $new = "/api/sales-quotations/{$rev['id']}";
+
+        // the order is held: not silently changed, the warehouse waits
+        $order = $this->getJson($so)->json('data');
+        $this->assertSame([true, false], [$order['review_required'], $order['can_request']]);
+        $this->assertEquals(20000, $order['lines'][1]['price']);
+        $this->actingAsRole('admin_gudang');
+        $req = $this->getJson("/api/item-requests/{$ir['id']}")->json('data');
+        $this->postJson("/api/item-requests/{$ir['id']}/process", ['lines' => collect($req['lines'])->mapWithKeys(fn ($l) => [$l['id'] => ['item_id' => $l['item_id']]])->all()])
+            ->assertStatus(422)->assertSeeText('ditinjau');
+        $this->assertEquals(50, DB::table('inventory')->where('item_id', $this->pen->id)->value('actual_qty'));
+
+        // withdrawn: the order goes on as it was
+        $this->asSales();
+        $this->postJson("{$new}/cancel", ['reason' => 'pelanggan setuju harga lama'])->assertOk();
+        $this->assertFalse($this->getJson($so)->json('data.review_required'));
+
+        // a second revision, approved: applied on purpose, after the warehouse request is out of the way
+        $rev = $this->postJson("{$at}/revise", ['reason' => 'harga buku naik'])->assertCreated()->json('data');
+        $new = "/api/sales-quotations/{$rev['id']}";
+        $lines = $this->payload()['lines'];
+        $lines[1]['price'] = 22000;
+        $this->putJson($new, $this->payload(['lines' => $lines]))->assertOk();
+        $this->postJson("{$new}/submit")->assertOk();
+        $this->actingAsRole('direktur');
+        $this->postJson("{$new}/decide", ['action' => 'APPROVE'])->assertOk();
+        $this->asSales();
+        $this->assertTrue($this->getJson($so)->json('data.review_required'));
+        $this->postJson("{$new}/cancel", ['reason' => 'x'])->assertStatus(422); // it already replaced the version in force
+        $this->checkPo($new)->assertOk();
+        $this->postJson("{$new}/confirm")->assertStatus(422)->assertSeeText('Item Request'); // the warehouse still holds a request
+        DB::table('item_requests')->where('id', $ir['id'])->update(['status' => 'DIBATALKAN']);
+        $this->assertSame($soId, $this->postJson("{$new}/confirm")->assertCreated()->json('data.id')); // the same order
+        $this->assertSame(1, SalesOrder::count());
+
+        $order = $this->getJson($so)->json('data');
+        $this->assertSame([false, $id, $rev['id']], [$order['review_required'], $order['quotation']['id'], $order['quotation']['current_id']]);
+        $this->assertEquals(22000, $order['lines'][1]['price']);
+        $this->assertSame((int) $id, (int) SalesOrder::find($soId)->sales_quotation_id); // never loses its original reference
+        $this->assertEquals(20000, DB::table('sales_quotation_lines')->where('sales_quotation_id', $id)->where('item_id', $this->book->id)->value('price')); // history intact
+        $this->assertCount(2, $order['requests']); // asked again for the revised order
+    }
+
+    // ------------------------------------------------------------------ the customer's link
+
+    public function test_the_customer_sees_and_answers_the_quotation_link_but_makes_no_order(): void
+    {
+        $draft = $this->postJson('/api/sales-quotations', $this->payload())->json('data');
+        $this->postJson("/api/sales-quotations/{$draft['id']}/link")->assertStatus(422); // not before the approval
+        [$id, $at] = $this->approvedQuotation();
+        $token = basename($this->postJson("{$at}/link")->assertOk()->json('data.link.path'));
+        app('auth')->forgetGuards();
+
+        $this->getJson('/api/public/quotations/'.str_repeat('a', 48))->assertNotFound();
+        $page = $this->getJson("/api/public/quotations/{$token}")->assertOk()->json('data');
+        $this->assertSame(['OPEN', 111000.0, 3], [$page['state'], (float) $page['total'], count($page['lines'])]);
+        $this->assertArrayNotHasKey('responsible_id', $page);
+        $this->postJson("/api/public/quotations/{$token}/respond", ['response' => 'CHANGES', 'name' => 'Ibu Sinta'])->assertStatus(422); // say what
+        $this->postJson("/api/public/quotations/{$token}/respond", ['response' => 'ACCEPTED', 'name' => 'Ibu Sinta', 'website' => 'spam'])->assertStatus(422);
+        $this->post("/api/public/quotations/{$token}/respond", ['response' => 'ACCEPTED', 'name' => 'Ibu Sinta', 'po_number' => 'PO-77',
+            'files' => [UploadedFile::fake()->create('po.pdf', 40, 'application/pdf')]], ['Accept' => 'application/json'])->assertOk()->assertJsonPath('data.state', 'ANSWERED');
+        $this->postJson("/api/public/quotations/{$token}/respond", ['response' => 'DECLINED', 'name' => 'x'])->assertStatus(422);
+        $this->assertSame(0, SalesOrder::count()); // the customer never makes the order
+
+        $this->asSales();
+        $q = $this->getJson($at)->json('data');
+        $this->assertSame(['ACCEPTED', 'PO-77', 'PO'], [$q['customer_response']['value'], $q['po']['number'], $q['attachments'][0]['kind']]);
+        $this->assertSame('Ibu Sinta (pelanggan)', collect($q['activity'])->firstWhere('action', 'CUSTOMER_ACCEPTED')['user_name']);
+        // Sales checks the PO the customer sent, then confirms
+        $this->checkPo($at)->assertOk()->assertJsonPath('data.po.status', 'VERIFIED');
+        $this->postJson("{$at}/confirm")->assertCreated();
+        app('auth')->forgetGuards();
+        $this->getJson("/api/public/quotations/{$token}")->assertJsonPath('data.state', 'CONFIRMED');
+        $this->asSales();
+        $this->deleteJson("{$at}/link")->assertOk()->assertJsonPath('data.link', null);
+        app('auth')->forgetGuards();
+        $this->getJson("/api/public/quotations/{$token}")->assertNotFound();
+    }
+
+    // ------------------------------------------------------------------ Sales Information
+
+    public function test_sales_information_is_a_reference_with_history_that_never_changes_a_quotation(): void
+    {
+        $si = $this->postJson('/api/sales-information', ['kind' => 'PRICE', 'customer_id' => $this->customer->id, 'item_id' => $this->pen->id, 'title' => 'Harga kontrak 2026',
+            'price' => 4800, 'unit' => 'pcs', 'payment_terms' => 'Net 45'])->assertCreated()->json('data');
+        $this->assertEquals(['PCS', 4800, 'PULPEN'], [$si['unit'], $si['price'], $si['item_name']]);
+        $this->postJson('/api/sales-information', ['kind' => 'PRICE', 'title' => 'x'])->assertStatus(422); // a price needs an item and a price
+        $this->postJson('/api/sales-information', ['kind' => 'NOTE', 'title' => 'x', 'customer_id' => 999999])->assertStatus(422); // the masters only
+        $this->postJson('/api/sales-information', ['kind' => 'SPEC', 'item_id' => $this->book->id, 'title' => 'Spesifikasi', 'content' => 'A5, 80 gsm'])->assertCreated();
+
+        $q = $this->postJson('/api/sales-quotations', $this->payload())->json('data');
+        $this->assertEqualsCanonicalizing(['PRICE', 'SPEC'], array_column($q['references'], 'kind'));
+        $this->assertSame(1, count($this->getJson("/api/sales-information/reference?customer_id={$this->customer->id}&item_ids={$this->pen->id}")->json('data')));
+
+        $this->putJson("/api/sales-information/{$si['id']}", ['kind' => 'PRICE', 'customer_id' => $this->customer->id, 'item_id' => $this->pen->id, 'title' => 'Harga kontrak 2026', 'price' => 4500, 'unit' => 'PCS', 'payment_terms' => 'Net 45'])->assertOk();
+        $history = $this->getJson("/api/sales-information/{$si['id']}")->json('data.history');
+        $this->assertSame(['UPDATED', 'CREATED'], array_column($history, 'action'));
+        $this->assertSame(['4800', '4500'], $history[0]['changes']['price']);
+        $this->assertEquals(5000, $this->getJson("/api/sales-quotations/{$q['id']}")->json('data.lines.0.price')); // the quotation keeps its own price
+    }
+}

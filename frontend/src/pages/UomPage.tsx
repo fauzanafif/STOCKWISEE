@@ -231,13 +231,14 @@ function ItemTab({ units, canManage }: { units: UomUnit[]; canManage: boolean })
   const { data, isLoading } = useItemConversions(picked?.id ?? null)
   const [unitId, setUnitId] = useState<number | ''>('')
   const [ratio, setRatio] = useState('')
+  const [mode, setMode] = useState<'' | 'FIXED' | 'VARIABLE'>('')
   const [err, setErr] = useState<string | null>(null)
   const base = data?.item.unit ?? picked?.unit ?? '—'
   const add = () => {
     setErr(null)
     if (!picked || !unitId) return invalidTo(setErr, 'Select a unit.')
     if (!(num(ratio) > 0)) return invalidTo(setErr, 'The ratio must be more than 0.')
-    act.saveItemConversion.mutate({ itemId: picked.id, unit_id: unitId, ratio: num(ratio) }, { onSuccess: () => { setUnitId(''); setRatio('') }, onError: (e) => setErr(apiErrorMessage(e)) })
+    act.saveItemConversion.mutate({ itemId: picked.id, unit_id: unitId, ratio: num(ratio), mode: mode || null }, { onSuccess: () => { setUnitId(''); setRatio(''); setMode('') }, onError: (e) => setErr(apiErrorMessage(e)) })
   }
   return (
     <div className="space-y-4">
@@ -269,6 +270,12 @@ function ItemTab({ units, canManage }: { units: UomUnit[]; canManage: boolean })
                 <li key={c.code} className={cn('flex items-center justify-between gap-2 px-4 py-2', c.needs_review && 'bg-amber-50 dark:bg-amber-950/30')}>
                   <span className="min-w-0">
                     <span className={cn('tabular-nums', c.needs_review && 'text-muted-foreground line-through')}>1 {c.code} = {fmt(c.ratio)} {c.needs_review ? c.set_against : base}</span>
+                    {c.mode === 'VARIABLE' && <span className="ml-2 text-xs text-sky-700 dark:text-sky-300">purchases are counted at receipt</span>}
+                    {c.source === 'PI' && (
+                      <span className="ml-2 inline-flex items-center gap-1 align-middle" title="Stated by the vendor in a Purchase Information; saved when its PO was made. The receipt uses it as its reference.">
+                        <Badge variant="neutral">From Purchase Information</Badge>{c.source_ref && <span className="text-xs text-muted-foreground">{c.source_ref}</span>}
+                      </span>
+                    )}
                     {c.needs_review && (
                       <span className="block text-xs text-amber-800 dark:text-amber-300">
                         Set when the base unit was {c.set_against}; it is now {base}. Not used until you confirm it or save a new ratio below.
@@ -304,6 +311,11 @@ function ItemTab({ units, canManage }: { units: UomUnit[]; canManage: boolean })
                 <span className="mb-2 text-sm">=</span>
                 <div className="w-28 space-y-1"><Label htmlFor="ic-ratio">Ratio</Label><Input id="ic-ratio" className="h-9 text-right tabular-nums" inputMode="decimal" value={ratio} onChange={(e) => setRatio(e.target.value)} /></div>
                 <span className="mb-2 text-sm">{base}</span>
+                <div className="w-52 space-y-1"><Label htmlFor="ic-mode">At purchase</Label>
+                  <Select id="ic-mode" className="h-9" value={mode} onChange={(e) => setMode(e.target.value as typeof mode)}>
+                    <option value="">By the kind of units</option><option value="FIXED">Fixed: always this ratio</option><option value="VARIABLE">Varies: count every receipt</option>
+                  </Select>
+                </div>
                 <Button size="sm" className="h-9" disabled={act.saveItemConversion.isPending} onClick={add}>Save</Button>
                 {err && <p className="w-full text-sm text-destructive">{err}</p>}
               </div>

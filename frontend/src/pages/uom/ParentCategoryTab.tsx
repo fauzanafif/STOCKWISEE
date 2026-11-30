@@ -1,3 +1,4 @@
+import { matchesWords } from '@/lib/search'
 import { useEffect, useMemo, useState } from 'react'
 import { AlertTriangle, ArrowDown, ArrowUp, CheckCircle2, Plus, Search, Trash2 } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
@@ -172,7 +173,7 @@ export function ParentCategoryTab({ units, canManage }: { units: UomUnit[]; canM
   const [q, setQ] = useState('')
   const [status, setStatus] = useState<RuleStatus | ''>('')
   const [picked, setPicked] = useState<number | null>(null)
-  const list = (data ?? []).filter((c) => (!q.trim() || c.name.toLowerCase().includes(q.trim().toLowerCase()) || c.units.some((u) => u.code.toLowerCase() === q.trim().toLowerCase())) && (!status || c.status === status))
+  const list = (data ?? []).filter((c) => (matchesWords(c.name, q) || c.units.some((u) => u.code.toLowerCase() === q.trim().toLowerCase())) && (!status || c.status === status))
   const current = data?.find((c) => c.id === picked) ?? list[0]
 
   if (isLoading) return <p className="py-12 text-center text-sm text-muted-foreground">Loading…</p>

@@ -17,7 +17,8 @@ export type ItemRequestStatus =
 /** One item's own status (the request's status sums them up); DITUTUP = the rest was closed. */
 export type LineStatus = ItemRequestStatus | 'DITUTUP'
 export type LineDecision = 'NPBG' | 'PPB' | 'TOLAK'
-export type FormType = 'ATK' | 'MAINTENANCE' | 'DISTRIBUSI' | 'MANUFAKTUR' | 'UMUM'
+/** SO = a share link that sends a Sales Order (never an Item Request made in the app) */
+export type FormType = 'ATK' | 'MAINTENANCE' | 'DISTRIBUSI' | 'MANUFAKTUR' | 'UMUM' | 'SO'
 export type Urgency = 'URGENT' | 'NORMAL'
 
 /** One Request Barang form (backend App\Support\ItemRequestForms): what it asks besides the items. */
@@ -51,6 +52,8 @@ export interface ItemRequest {
   requester_name: string | null
   /** where the request came from: STOCKWISE app, Form link · …, Made by … for the requester, Manufacturing Order MO/… */
   source_label?: string | null
+  /** the document it was made for; null = the requester's own request */
+  origin?: RequestOrigin | null
   requester_contact: string | null
   /** "Jaringan Kantor" / "Outside Office" / "Tidak Diketahui" */
   requester_location: string | null
@@ -68,6 +71,15 @@ export interface ItemRequest {
   /** per item (list): approved (or asked) / handed over so far — a partial handover reads "10/5" */
   progress?: { name: string; qty: number; done: number; unit: string | null }[]
 }
+
+/** Why a request exists: a Sales Order (its goods are shipped to the customer) or a production order. */
+export interface RequestOrigin {
+  type: 'SO' | 'MO' | 'DSA'; id: number; label: string; number: string
+  customer?: string | null; customer_po?: string | null; address?: string | null; delivery_date?: string | null
+}
+export type OriginGroup = 'NONE' | 'SO' | 'PRODUCTION'
+/** Its goods are shipped to a customer, not handed over to the requester. */
+export const isSale = (r: { origin?: RequestOrigin | null }) => r.origin?.type === 'SO'
 
 /** One of the 5 stock recommendations for a free-text line (ItemRecommender). */
 export interface StockRecommendation {
@@ -214,6 +226,11 @@ export interface Fulfillment {
 }
 
 export interface ItemRequestDetail extends ItemRequest {
+  /** the customer and kind of its Delivery Order, when known already (a Sales Order) */
+  npbg_tipe?: 'Penjualan' | 'Non Penjualan' | null
+  npbg_pelanggan?: string | null
+  /** made for a Sales Order: how its goods reach the customer, what the warehouse goes by at the handover */
+  sale_delivery?: { so_id: number; number: string; customer: string | null; address: string | null; method: string | null; method_text: string | null; note: string | null } | null
   processed_by_name: string | null
   lines: ItemRequestLine[]
   timeline: TimelineStep[]
@@ -315,15 +332,26 @@ export const isBypass = (r: { status: ItemRequestStatus; approve_as?: string | n
 
 /** Whoever holds one of these sees the Approval page (Manager, Direktur, Lapangan Gudang). */
 export const APPROVAL_PERMISSIONS = ['item_request.approve_manager', 'item_request.approve_director', 'item_request.handover',
-  'ppb.approve_manager', 'ppb.approve_director', 'po.approve_director', 'npbg.approve_manager', 'npbg.approve_director', 'opname.approve']
+  'ppb.approve_manager', 'ppb.approve_director', 'po.approve_director', 'npbg.approve_manager', 'npbg.approve_director', 'opname.approve', 'adjustment.approve',
+  'mrp.approve_manager', 'mrp.approve_director', 'disassembly.approve_manager', 'disassembly.approve_director', 'so.approve_manager', 'so.approve_director']
 
-/** STOCKWISE PPB (Manager → Direktur) and PO (Direktur) waiting for this user. */
+/** STOCKWISE PPB (Manager → Direktur), PO and Draft Purchase Information (Direktur) waiting for this user. */
 export interface PurchasingApprovals {
   ppb: { id: number; no_ppb: string; tgl_ppb: string; lines: number; peminta: string | null; divisi: string | null; status: string; step: 'MANAGER' | 'DIREKTUR' | null; items: string[] }[]
   po: { id: number; number: string; vendor: string | null; total: number; items_count: number; off_pick: number; from_ppb: string | null; date: string | null }[]
   /** manual NPBG (not from a Request Barang): Manager → Direktur */
   npbg?: { id: number; no_npbg: string; tgl_npbg: string | null; pelanggan: string | null; peminta: string | null; divisi: string | null; step: 'MANAGER' | 'DIREKTUR' | null; items: string[] }[]
+  /** Draft Purchase Information sent by Purchasing: the Direktur picks the vendors and approves */
+  pi?: { id: number; number: string; submitted_by: string | null; submitted_at: string | null; items_count: number; vendors_count: number; note: string | null; items: string[] }[]
+  /** Stock Adjustments submitted by somebody else */
+  adj?: { id: number; number: string; warehouse: string | null; reason: string; created_by: string | null; submitted_at: string | null; lines: number; differ: number }[]
+  /** Sales Orders: Manager → Direktur */
+  so?: { id: number; number: string; customer: string; total: number; step: 'MANAGER' | 'DIREKTUR'; lines: number; responsible: string | null; submitted_at: string | null; items: string[] }[]
+  /** Manufacturing / Disassembly Orders: Manager → Direktur */
+  mfg?: { type: 'MO' | 'DSA'; id: number; number: string; product: string | null; qty: number; unit: string | null; step: 'MANAGER' | 'DIREKTUR'; bom: string | null; responsible: string | null; urgent: boolean; submitted_at: string | null; items: string[] }[]
   total: number
+  /** Sales Quotations waiting for the Director (selling prices and terms) */
+  sq?: { id: number; number: string; customer: string; total: number; revision: number; lines: number; responsible: string | null; submitted_at: string | null; valid_until: string | null; items: string[] }[]
 }
 
 export function usePurchasingApprovals(enabled: boolean) {
@@ -360,6 +388,8 @@ export interface ItemRequestList extends Paginated<ItemRequest> {
     status_counts?: Partial<Record<ItemRequestStatus, number>>
     /** requesters under the other filters (the "Pemohon" filter) */
     requesters?: string[]
+    /** requests per origin under the other filters */
+    origin_counts?: Partial<Record<OriginGroup, number>>
   }
 }
 
@@ -368,6 +398,7 @@ export function useItemRequests(params: {
   /** one status, several comma-separated, or APPROVAL */
   status?: string
   form_type?: string
+  origin?: string
   requester?: string
   date_from?: string
   date_to?: string
@@ -383,11 +414,12 @@ export function useItemRequests(params: {
 }
 
 /** The forms a request can be made with (ATK, Maintenance General, …). */
-export function useRequestForms() {
+/** links: also the forms of a share link only (Sales Order) */
+export function useRequestForms(links = false) {
   return useQuery({
-    queryKey: ['item-request-forms'],
+    queryKey: ['item-request-forms', links],
     staleTime: 60 * 60_000,
-    queryFn: async () => (await api.get<{ data: RequestForm[] }>('/api/item-request-forms')).data.data,
+    queryFn: async () => (await api.get<{ data: RequestForm[] }>('/api/item-request-forms', { params: links ? { links: 1 } : {} })).data.data,
   })
 }
 
@@ -531,7 +563,7 @@ export function useHandover(id: number, fulfillmentId?: number | null) {
       fulfillmentId ? `/api/item-requests/${id}/fulfillments/${fulfillmentId}/handover` : `/api/item-requests/${id}/handover`, body)).data.data,
     meta: { successMessage: false },
     onSuccess: (d) => {
-      toast.success(d.status === 'SELESAI' ? `${d.number} done, all items handed over.` : `${d.number}: items handed over, the rest still in process.`)
+      toast.success(d.status === 'SELESAI' ? (isSale(d) ? `${d.number}: everything is shipped to ${d.origin?.customer}.` : `${d.number} done, all items handed over.`) : isSale(d) ? `${d.number}: shipped, the rest still in process.` : `${d.number}: items handed over, the rest still in process.`)
       return Promise.all([qc.invalidateQueries({ queryKey: ['item-requests'] }), qc.invalidateQueries({ queryKey: ['npbg'] })])
     },
   })
@@ -699,7 +731,7 @@ export function usePublicRequestForm(token: string) {
   return useQuery({
     queryKey: ['public-item-request', token],
     retry: false,
-    queryFn: async () => (await api.get<{ data: { label: string | null; is_active: boolean; form: RequestForm } }>(`/api/public/item-request/${token}`)).data.data,
+    queryFn: async () => (await api.get<{ data: { label: string | null; is_active: boolean; form: RequestForm; so_retired?: boolean } }>(`/api/public/item-request/${token}`)).data.data,
   })
 }
 

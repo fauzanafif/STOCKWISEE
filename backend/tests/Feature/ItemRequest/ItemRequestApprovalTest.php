@@ -66,7 +66,7 @@ class ItemRequestApprovalTest extends TestCase
     private function verifiedRequest(float $qty = 10, ?float $proposed = null): array
     {
         $karyawan = $this->actingAsRole('karyawan', ['name' => 'SITI']);
-        $req = $this->postJson('/api/item-requests', ['divisi' => 'HRD', 'lines' => [['deskripsi_barang' => 'kertas hvs a4', 'qty' => $qty, 'satuan' => 'RIM']]])
+        $req = $this->postJson('/api/item-requests', ['needed_date' => '2026-12-31', 'divisi' => 'HRD', 'lines' => [['deskripsi_barang' => 'kertas hvs a4', 'qty' => $qty, 'satuan' => 'RIM']]])
             ->assertCreated()->json('data');
         $this->actingAsRole('admin_gudang');
         $this->postJson("/api/item-requests/{$req['id']}/process", [
@@ -148,7 +148,7 @@ class ItemRequestApprovalTest extends TestCase
     {
         $this->stock(20);
         $karyawan = $this->actingAsRole('karyawan', ['name' => 'SITI']);
-        $req = $this->postJson('/api/item-requests', ['lines' => [['deskripsi_barang' => 'kertas putih buat print', 'qty' => 4, 'satuan' => 'lembar']]])->json('data');
+        $req = $this->postJson('/api/item-requests', ['needed_date' => '2026-12-31', 'lines' => [['deskripsi_barang' => 'kertas putih buat print', 'qty' => 4, 'satuan' => 'lembar']]])->json('data');
         $lineId = $req['lines'][0]['id'];
         $this->actingAsRole('admin_gudang');
         // picking the master item: the line takes its code and unit, its name stays what the requester wrote
@@ -196,7 +196,7 @@ class ItemRequestApprovalTest extends TestCase
     {
         $this->stock(10);
         $this->actingAsRole('karyawan', ['name' => 'SITI']);
-        $req = $this->postJson('/api/item-requests', ['divisi' => 'HRD', 'lines' => [['deskripsi_barang' => 'kertas hvs a4', 'qty' => 10, 'satuan' => 'RIM']]])->assertCreated()->json('data');
+        $req = $this->postJson('/api/item-requests', ['needed_date' => '2026-12-31', 'divisi' => 'HRD', 'lines' => [['deskripsi_barang' => 'kertas hvs a4', 'qty' => 10, 'satuan' => 'RIM']]])->assertCreated()->json('data');
         $lineId = $req['lines'][0]['id'];
         $this->actingAsRole('admin_gudang');
         // 9 of 10 (1 kept in stock) without a reason: refused
@@ -315,7 +315,7 @@ class ItemRequestApprovalTest extends TestCase
         $this->stock(6); // the setUp item = buku Sidu here
         $sinar = Item::factory()->create(['code' => 'ATK.0002', 'description' => 'BUKU SINAR', 'is_active' => true]);
         $this->actingAsRole('karyawan', ['name' => 'SITI']);
-        $req = $this->postJson('/api/item-requests', ['divisi' => 'HRD', 'lines' => [['deskripsi_barang' => 'buku', 'qty' => 10, 'satuan' => 'PCS']]])->assertCreated()->json('data');
+        $req = $this->postJson('/api/item-requests', ['needed_date' => '2026-12-31', 'divisi' => 'HRD', 'lines' => [['deskripsi_barang' => 'buku', 'qty' => 10, 'satuan' => 'PCS']]])->assertCreated()->json('data');
         $lineId = $req['lines'][0]['id'];
         $this->actingAsRole('admin_gudang');
         // more than asked in total: refused; the same item twice: refused
@@ -405,7 +405,7 @@ class ItemRequestApprovalTest extends TestCase
     public function test_not_in_the_master_it_is_added_first_then_a_service_is_bought(): void
     {
         $this->actingAsRole('karyawan');
-        $req = $this->postJson('/api/item-requests', ['lines' => [['deskripsi_barang' => 'service ac ruang meeting', 'qty' => 1]]])->json('data');
+        $req = $this->postJson('/api/item-requests', ['needed_date' => '2026-12-31', 'lines' => [['deskripsi_barang' => 'service ac ruang meeting', 'qty' => 1]]])->json('data');
         $lineId = $req['lines'][0]['id'];
         $this->actingAsRole('admin_gudang');
         // not in the master: cannot be verified
@@ -454,7 +454,7 @@ class ItemRequestApprovalTest extends TestCase
     {
         $this->stock(7);
         $this->actingAsRole('karyawan');
-        $req = $this->postJson('/api/item-requests', ['lines' => [['deskripsi_barang' => 'kertas', 'qty' => 2]]])->json('data');
+        $req = $this->postJson('/api/item-requests', ['needed_date' => '2026-12-31', 'lines' => [['deskripsi_barang' => 'kertas', 'qty' => 2]]])->json('data');
         $lineId = $req['lines'][0]['id'];
         $this->putJson("/api/item-requests/{$req['id']}/lines/{$lineId}/match", ['item_id' => $this->item->id])->assertForbidden();
 
@@ -533,7 +533,7 @@ class ItemRequestApprovalTest extends TestCase
         $link = $this->postJson('/api/item-request-links', ['label' => 'Umum', 'form_type' => 'ATK'])->assertCreated()->json('data');
         $this->app['auth']->forgetGuards();
 
-        $sent = $this->postJson("/api/public/item-request/{$link['token']}", ['session' => $this->linkSession($link['token'], 'Rina Ayu'), 'lines' => [['deskripsi_barang' => 'pulpen', 'qty' => 3]]])
+        $sent = $this->postJson("/api/public/item-request/{$link['token']}", ['needed_date' => '2026-12-31', 'session' => $this->linkSession($link['token'], 'Rina Ayu'), 'lines' => [['deskripsi_barang' => 'pulpen', 'qty' => 3]]])
             ->assertCreated()->json('data');
         $rows = $this->getJson('/api/public/request-status?tokens='.$sent['track_token'].',bogus!,'.str_repeat('x', 32))->assertOk()->json('data');
         $this->assertCount(1, $rows);

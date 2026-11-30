@@ -56,7 +56,9 @@ class UsedReturnExcelImportTest extends TestCase
 
         $this->actingAsRole('admin_gudang');
         $m = $this->getJson('/api/used-return-sheets/matrix')->assertOk();
-        $this->assertSame(['VALVE_BR' => 2, 'MUR_CS' => -4, 'BAUT_CS' => -2], $m->json('data.1.components'));
+        // in the order of the sheet; MySQL's JSON type reorders keys (PostgreSQL keeps them), so there only the values
+        \Illuminate\Support\Facades\DB::getDriverName() === 'mysql' ? $this->assertEquals(['VALVE_BR' => 2, 'MUR_CS' => -4, 'BAUT_CS' => -2], $m->json('data.1.components'))
+            : $this->assertSame(['VALVE_BR' => 2, 'MUR_CS' => -4, 'BAUT_CS' => -2], $m->json('data.1.components'));
         $this->assertEquals(-4, $m->json('meta.totals.MUR_CS'));
         $this->assertSame(['CLEAR', true, true], [$m->json('data.1.status'), $m->json('data.1.npbg_linked'), $m->json('data.1.ri_linked')]);
 

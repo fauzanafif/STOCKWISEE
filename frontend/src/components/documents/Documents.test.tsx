@@ -27,17 +27,12 @@ const feed = (staff: boolean) => ({
   meta: { staff },
 })
 
-const activities = (staff: boolean) => ({
-  system: [{ summary: 'Prepare the Delivery Order and hand the items over', responsible: 'Lapangan Gudang', for_you: false, since: null }],
-  manual: [], types: { TODO: 'To-Do' }, can_schedule: staff,
-})
 
 function mockApi(staff: boolean) {
   return vi.spyOn(api, 'get').mockImplementation((url: string) => {
     if (url === '/api/me') return Promise.resolve({ data: { user: { id: 1, roles: [], permissions: [] } } }) as never
     if (url.endsWith('/related')) return Promise.resolve({ data: { data: related } }) as never
     if (url.endsWith('/feed')) return Promise.resolve({ data: feed(staff) }) as never
-    if (url.endsWith('/activities')) return Promise.resolve({ data: { data: activities(staff) } }) as never
     return Promise.resolve({ data: { data: [] } }) as never
   })
 }
@@ -59,18 +54,18 @@ describe('Smart Buttons & Chatter', () => {
     expect(screen.getByRole('link', { name: /DPR\/26\/XI\/003/ })).toHaveAttribute('href', '/ppb/drafts/3')
   })
 
-  it('staff see notes, the log note and activity buttons; tracked changes show before → after', async () => {
+  it('staff see notes, the log note button; tracked changes show before → after', async () => {
     mockApi(true)
     renderWithProviders(<Chatter type="item_request" id={5} />)
     expect(await screen.findByText('Sisa 6 menunggu PO')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /^Note$/ })).toBeInTheDocument()
-    expect(await screen.findByRole('button', { name: /Activity/ })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Activity/ })).not.toBeInTheDocument()
+    expect(screen.queryByText('Planned activities')).not.toBeInTheDocument()
     expect(screen.getByText('APPROVAL_DIREKTUR')).toBeInTheDocument()
     expect(screen.getByText('DISIAPKAN')).toBeInTheDocument()
-    expect(screen.getByText('Prepare the Delivery Order and hand the items over')).toBeInTheDocument()
   })
 
-  it('the requester sees messages only: no note button, no scheduling', async () => {
+  it('the requester sees messages only: no note button', async () => {
     mockApi(false)
     renderWithProviders(<Chatter type="item_request" id={5} />)
     expect(await screen.findByText('Kapan bisa diambil?')).toBeInTheDocument()
