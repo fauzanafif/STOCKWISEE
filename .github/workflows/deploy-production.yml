@@ -1,0 +1,170 @@
+# STOCKWISE — test, build and deploy to the Google Cloud server on every push to main.
+#
+#   push to development / pull request  → checks only (backend tests on PostgreSQL, frontend typecheck/tests/build)
+#   push to main                        → the same checks, then build the release and deploy it over SSH
+#   Actions › "Run workflow"            → deploy main by hand (option: run approved migrations)
+#
+# The server keeps its own .env and uploads (shared/), backs up the database before every deploy, runs
+# migrations only when the commit message contains [migrate] (or the manual run says so), checks /up, /login and
+# the database after the switch and goes back to the previous release by itself if anything fails.
+# Secrets: GCP_HOST, GCP_SSH_USER, GCP_SSH_KEY, GCP_KNOWN_HOSTS (see docs/deployment/github-secrets.md).
+name: STOCKWISE CI/CD
+
+on:
+  push:
+    branches: [main, development]
+  pull_request:
+    branches: [main, development]
+  workflow_dispatch:
+    inputs:
+      migrate:
+        description: 'Run pending migrations (they are backed up first)'
+        type: boolean
+        default: false
+
+concurrency:
+  group: stockwise-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    name: Backend tests (PostgreSQL)
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: stockwise_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 20
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      DB_HOST: 127.0.0.1
+      DB_PORT: '5432'
+      DB_USERNAME: postgres
+      DB_PASSWORD: postgres
+      DB_DATABASE: stockwise_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: pdo_pgsql, pgsql, bcmath, gd, zip, intl, mbstring, xml
+          coverage: none
+      - name: Validate composer files
+        run: composer validate --no-check-publish
+      - uses: actions/cache@v4
+        with:
+          path: ~/.composer/cache
+          key: composer-${{ hashFiles('backend/composer.lock') }}
+      - name: Install dependencies
+        run: composer install --no-interaction --no-progress --prefer-dist
+      - name: Security audit (composer) — a warning, never blocks a deploy
+        run: composer audit --no-interaction || echo "::warning::composer audit found advisories — update the packages"
+      - name: PHP syntax
+        run: find app config database routes bootstrap tests -name '*.php' -print0 | xargs -0 -n50 -P4 php -l > /dev/null
+      - name: Application key for the tests
+        run: cp .env.example .env && php artisan key:generate --no-interaction
+      - name: Tests
+        run: php artisan test
+
+  frontend:
+    name: Frontend checks and build
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Tests
+        run: npm test
+      - name: Build
+        run: npm run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/dist
+          retention-days: 3
+
+  deploy:
+    name: Deploy to Google Cloud
+    needs: [backend, frontend]
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    environment: production
+    concurrency:
+      group: stockwise-deploy
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: pdo_pgsql, bcmath, gd, zip, intl, mbstring, xml
+          coverage: none
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/dist
+
+      - name: Build the release (code + vendor + frontend)
+        working-directory: backend
+        run: |
+          composer install --no-dev --optimize-autoloader --no-interaction --no-progress --prefer-dist
+          cp -r ../frontend/dist/assets/. public/assets/
+          cp ../frontend/dist/index.html public/app.html
+          for f in favicon.svg icons.svg logo.png; do [ -f ../frontend/dist/$f ] && cp ../frontend/dist/$f public/$f || true; done
+          cd ..
+          tar --exclude='backend/tests' --exclude='backend/node_modules' --exclude='backend/.env' --exclude='backend/.env.*' \
+              --exclude='backend/storage/*' -czf release.tgz backend
+          ls -lh release.tgz
+
+      - name: Migrations requested?
+        id: mig
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.migrate }}" = "true" ]; then echo "flag=migrate" >> "$GITHUB_OUTPUT";
+          elif git log -1 --format=%B | grep -qi '\[migrate\]'; then echo "flag=migrate" >> "$GITHUB_OUTPUT";
+          else echo "flag=" >> "$GITHUB_OUTPUT"; fi
+
+      - name: SSH key
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "${{ secrets.GCP_SSH_KEY }}" > ~/.ssh/deploy_key && chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "${{ secrets.GCP_KNOWN_HOSTS }}" > ~/.ssh/known_hosts && chmod 644 ~/.ssh/known_hosts
+
+      - name: Deploy (backup → release → caches → switch → health check, rollback on failure)
+        run: |
+          cat release.tgz | ssh -i ~/.ssh/deploy_key -o BatchMode=yes -o StrictHostKeyChecking=yes \
+            "${{ secrets.GCP_SSH_USER }}@${{ secrets.GCP_HOST }}" "deploy ${GITHUB_SHA} ${{ steps.mig.outputs.flag }}"
+
+      - name: Health check from outside
+        run: |
+          for path in /up /login; do
+            code=$(curl -s -o /dev/null -m 30 -w '%{http_code}' "http://${{ secrets.GCP_HOST }}${path}")
+            echo "${path} -> ${code}"; [ "$code" = "200" ] || exit 1
+          done
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### STOCKWISE deploy: ${{ job.status }}"
+            echo "- commit: \`${GITHUB_SHA::7}\` — $(git log -1 --format=%s)"
+            echo "- server: http://${{ secrets.GCP_HOST }}"
+            echo "- migrations: ${{ steps.mig.outputs.flag || 'none requested' }}"
+          } >> "$GITHUB_STEP_SUMMARY"

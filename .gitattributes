@@ -3,3 +3,7 @@
 *.jpg binary
 *.ico binary
 *.woff2 binary
+# server scripts run on Linux: keep LF even when checked out on Windows
+deploy/gcp/* text eol=lf
+*.sh text eol=lf
+.github/workflows/*.yml text eol=lf
