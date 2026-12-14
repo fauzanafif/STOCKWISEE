@@ -35,7 +35,7 @@ export interface Item {
   description: string
   item_type: string
   /** Master Produk: BARANG (goods, has stock) / JASA (service, no stock) */
-  product_kind: 'BARANG' | 'JASA'
+  product_kind: 'BARANG' | 'JASA' | 'LIQUID'
   needs_blueprint: boolean
   /** Accurate MANAGESN: goes in / out one serial number per unit */
   manage_sn?: boolean

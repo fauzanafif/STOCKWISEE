@@ -24,7 +24,7 @@ class UpdateItemRequest extends FormRequest
                 // An existing item is only checked when its unit or category changes.
                 \App\Services\Uom\CategoryUomRules::itemUnitRule($this, $this->route('item'))],
             'item_type' => ['sometimes', Rule::in(['CONSUMABLE', 'SERIALIZED', 'ASSET_PART', 'TYRE', 'MANUFACTURED'])],
-            'product_kind' => ['sometimes', Rule::in(['BARANG', 'JASA'])],
+            'product_kind' => ['sometimes', Rule::in(['BARANG', 'JASA', 'LIQUID'])],
             'needs_blueprint' => ['sometimes', 'boolean'],
             'lead_time_days' => ['sometimes', 'nullable', 'integer', 'min:0', 'max:3650'],
             'default_warehouse_id' => ['sometimes', 'nullable', 'integer', Rule::exists('warehouses', 'id')],

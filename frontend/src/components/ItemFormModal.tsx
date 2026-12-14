@@ -20,7 +20,7 @@ interface Props {
   onClose: () => void
   item?: Item | null // null/undefined = mode tambah baru
   /** tambah baru: isi awal (mis. dari kata-kata peminta di Request Barang) */
-  initial?: { description?: string; kind?: 'BARANG' | 'JASA' }
+  initial?: { description?: string; kind?: 'BARANG' | 'JASA' | 'LIQUID' }
   /** tambah baru: barang yang baru dibuat (Request Barang langsung memilihnya) */
   onCreated?: (item: Item) => void
 }
@@ -84,7 +84,7 @@ export function ItemFormModal({ open, onClose, item, initial, onCreated }: Props
   const [locationId, setLocationId] = useState<number | ''>('')
   const [blueprint3d, setBlueprint3d] = useState('')
   const [isActive, setIsActive] = useState(true)
-  const [kind, setKind] = useState<'BARANG' | 'JASA'>('BARANG')
+  const [kind, setKind] = useState<'BARANG' | 'JASA' | 'LIQUID'>('BARANG')
   const [err, setErr] = useState<string | null>(null)
   // the fields found wrong at Save, until they are changed
   const [bad, setBad] = useState<{ code?: string; description?: string; alt?: string }>({})
@@ -221,7 +221,7 @@ export function ItemFormModal({ open, onClose, item, initial, onCreated }: Props
         <div className="space-y-4">
           <Group title="Product">
             <div className="flex gap-1 rounded-lg border bg-muted/40 p-1 sm:max-w-md" role="radiogroup" aria-label="Product type">
-              {([['BARANG', 'Item', 'has stock', Package], ['JASA', 'Service', 'no stock', Wrench]] as const).map(([k, label, hint, Icon]) => (
+              {([['BARANG', 'Item', 'has stock', Package], ['LIQUID', 'Liquid', 'has stock', Package], ['JASA', 'Service', 'no stock', Wrench]] as const).map(([k, label, hint, Icon]) => (
                 <button key={k} type="button" role="radio" aria-checked={kind === k} onClick={() => setKind(k)}
                   className={cn('flex min-w-0 flex-1 items-center justify-center gap-2 rounded-md px-2 py-1.5 text-sm transition-colors', kind === k ? 'bg-card font-semibold text-primary shadow-sm ring-1 ring-border' : 'text-muted-foreground hover:text-foreground')}>
                   <Icon className="size-4" />{label} <span className="text-xs font-normal text-muted-foreground">{hint}</span>
@@ -244,7 +244,7 @@ export function ItemFormModal({ open, onClose, item, initial, onCreated }: Props
                 <Textarea id="it-name" rows={2} value={description} aria-invalid={!!bad.description} className={cn('min-h-0', bad.description && 'border-destructive')} onChange={(e) => { setDescription(e.target.value.replace(/\n/g, ' ')); setBad((b) => ({ ...b, description: undefined })) }} />
               </Field>
             </div>
-            {kind === 'BARANG' && unitId !== '' && altChoices.length > 0 && (
+            {kind !== 'JASA' && unitId !== '' && altChoices.length > 0 && (
               <Field label="Alternative unit" error={bad.alt} hint={`Optional. What one ${altUnitId ? unitCode(altUnitId) : 'BOX / SET / ROL'} of this item holds.`}>
                 <div className="flex flex-wrap items-center gap-2 text-sm">
                   <span>1</span>
@@ -283,7 +283,7 @@ export function ItemFormModal({ open, onClose, item, initial, onCreated }: Props
         {/* where it is and how it is handled */}
         <div className="space-y-4">
           <Group title="Status"><Toggle checked={isActive} onChange={setIsActive} label="Active" hint="Can be requested, bought and used" /></Group>
-          {kind === 'BARANG' && (
+          {kind !== 'JASA' && (
             <Group title="Storage">
               <Field id="it-wh" label="Warehouse">
                 <Select id="it-wh" value={warehouseId} onChange={(e) => { setWarehouseId(e.target.value ? Number(e.target.value) : ''); setLocationId('') }}>
@@ -302,7 +302,7 @@ export function ItemFormModal({ open, onClose, item, initial, onCreated }: Props
               <div className="flex items-center gap-2"><Input id="it-lead" type="number" min={0} className="w-28 text-right tabular-nums" value={leadTime} onChange={(e) => setLeadTime(e.target.value === '' ? '' : Number(e.target.value))} /><span className="text-sm text-muted-foreground">days</span></div>
             </Field>
           </Group>
-          {kind === 'BARANG' && (
+          {kind !== 'JASA' && (
             <Group title="Blueprint">
               <Toggle checked={needsBlueprint} onChange={setNeedsBlueprint} label="Needs a blueprint" hint="A drawing is required for this product" />
               {(needsBlueprint || blueprint3d) && (

@@ -4,11 +4,13 @@ namespace App\Services;
 
 use App\Models\Customer;
 use App\Models\Item;
+use App\Models\SalesInformation;
 use App\Models\SalesOrder;
 use App\Models\SalesQuotation;
 use App\Models\SalesQuotationLine;
 use App\Models\Unit;
 use App\Models\User;
+use App\Models\Workshop;
 use App\Services\Mrp\MrpQty;
 use App\Services\Notifications\NotificationDispatcher;
 use Illuminate\Support\Carbon;
@@ -115,6 +117,9 @@ class SalesQuotationService
                 $set += ['approved_at' => now(), 'approved_by' => $user->id, 'approved_hash' => $this->hash($q)];
             }
             $q->update($set);
+            if ($to === 'APPROVED') {
+                $this->recordInformation($q, $user);
+            }
             $this->log($q, $to === 'APPROVED' ? 'APPROVED' : ($to === 'REJECTED' ? 'REJECTED' : 'REVISION_REQUESTED'), $user, 'WAITING', $to, $note);
             if ($previous = $this->previous($q)) {
                 if ($to === 'APPROVED') {
@@ -160,6 +165,7 @@ class SalesQuotationService
             $copy = collect($q->getAttributes())->only([
                 'number', 'root_id', 'customer_id', 'customer_name', 'quotation_date', 'valid_until', 'delivery_address', 'delivery_method', 'delivery_note',
                 'delivery_terms', 'payment_terms', 'ppn_rate', 'subtotal', 'ppn_amount', 'total', 'notes', 'responsible_id', 'po_number', 'po_date', 'sales_order_id',
+                'business_unit', 'contact_person', 'workshop_id', 'sender_name', 'terms_conditions', 'rfq_reference',
             ])->all();
             $new = SalesQuotation::create($copy + ['revision' => (int) SalesQuotation::where('number', $q->number)->max('revision') + 1, 'previous_id' => $q->id,
                 'revision_reason' => $reason, 'status' => 'DRAFT', 'created_by' => $user->id, 'quotation_date' => $this->today()]);
@@ -457,7 +463,8 @@ class SalesQuotationService
         }
         $out = [];
         $fields = ['valid_until' => 'Berlaku sampai', 'payment_terms' => 'Syarat pembayaran', 'delivery_terms' => 'Syarat pengiriman', 'delivery_method' => 'Cara kirim',
-            'delivery_note' => 'Catatan kirim', 'delivery_address' => 'Alamat kirim', 'ppn_rate' => 'PPN %', 'total' => 'Total', 'notes' => 'Catatan'];
+            'delivery_note' => 'Catatan kirim', 'delivery_address' => 'Alamat kirim', 'ppn_rate' => 'PPN %', 'total' => 'Total', 'notes' => 'Catatan',
+            'contact_person' => 'Contact person', 'terms_conditions' => 'Terms & Condition', 'rfq_reference' => 'Referensi RFQ'];
         foreach ($fields as $f => $label) {
             $a = $this->plain($old->{$f});
             $b = $this->plain($q->{$f});
@@ -501,6 +508,27 @@ class SalesQuotationService
 
     // ------------------------------------------------------------------ internals
 
+    /** Each line of the approved version becomes a Sales Information row: this item was quoted to this customer at this price (history). */
+    private function recordInformation(SalesQuotation $q, User $user): void
+    {
+        if (! SalesInformation::fromQuotationReady() || SalesInformation::where('sales_quotation_id', $q->id)->exists()) {
+            return;
+        }
+        $terms = $q->terms_conditions ?? null;
+        foreach ($q->lines()->get() as $l) {
+            $si = SalesInformation::create([
+                'kind' => 'PRICE', 'customer_id' => $q->customer_id, 'item_id' => $l->item_id,
+                'title' => mb_substr("{$q->label()} · ".($l->item_code ? "{$l->item_code} " : '').$l->description, 0, 150),
+                'content' => $this->text(implode("\n", array_filter([$l->note, $terms])), 5000),
+                'price' => $l->price, 'unit' => $l->unit, 'qty' => $l->qty, 'discount_pct' => $l->discount_pct,
+                'payment_terms' => $q->payment_terms, 'delivery_terms' => $q->delivery_terms,
+                'valid_from' => $q->quotation_date?->toDateString(), 'valid_until' => $q->valid_until?->toDateString(), 'is_active' => true,
+                'sales_quotation_id' => $q->id, 'created_by' => $user->id, 'updated_by' => $user->id,
+            ]);
+            DB::table('sales_information_events')->insert(['sales_information_id' => $si->id, 'action' => 'FROM_SQ', 'changes' => null, 'user_id' => $user->id, 'created_at' => now()]);
+        }
+    }
+
     /** A revision rejected or withdrawn: the version before it stands again; its order, if any, may go on. */
     private function revisionEnded(SalesQuotation $q, User $user): void
     {
@@ -535,6 +563,21 @@ class SalesQuotationService
         if ($method !== null && ! isset(SalesOrderService::DELIVERY_METHODS[$method])) {
             throw ValidationException::withMessages(['delivery_method' => 'Cara pengiriman tidak dikenal.']);
         }
+        $form = SalesQuotation::formReady();
+        $head = [];
+        if ($form) {
+            $unit = $this->text($data['business_unit'] ?? null, 100) ?? SalesQuotation::BUSINESS_UNITS[0];
+            if (! in_array($unit, SalesQuotation::BUSINESS_UNITS, true)) {
+                throw ValidationException::withMessages(['business_unit' => 'Business unit tidak dikenal.']);
+            }
+            $workshop = (int) ($data['workshop_id'] ?? 0) ?: null;
+            if ($workshop && ! Workshop::whereKey($workshop)->exists()) {
+                throw ValidationException::withMessages(['workshop_id' => 'Workshop tidak ditemukan.']);
+            }
+            $head = ['business_unit' => $unit, 'contact_person' => $this->text($data['contact_person'] ?? null, 150), 'workshop_id' => $workshop,
+                'sender_name' => $this->text($data['sender_name'] ?? null, 150), 'terms_conditions' => $this->text($data['terms_conditions'] ?? null, 5000),
+                'rfq_reference' => $this->text($data['rfq_reference'] ?? null, 100)];
+        }
         $given = $data['lines'] ?? [];
         ksort($given);
         $items = Item::whereIn('id', collect($given)->pluck('item_id')->filter())->get()->keyBy('id');
@@ -543,17 +586,19 @@ class SalesQuotationService
         $seen = [];
         $subtotal = '0';
         foreach (array_values($given) as $i => $l) {
-            $text = ($l['line_type'] ?? (empty($l['item_id']) ? 'TEXT' : 'ITEM')) === 'TEXT';
+            $type = $l['line_type'] ?? (empty($l['item_id']) ? 'TEXT' : 'ITEM');
             [$price, $disc] = $this->money($l, $i);
-            if ($text) {
-                // a service or a special description: priced, never asked from the warehouse
+            if ($type === 'TEXT' || $type === 'FREE') {
+                // TEXT: a service or a special description: priced, never asked from the warehouse.
+                // FREE: goods named freely, not bound to the Product Master: admin gudang matches the item when the
+                // Sales Order's Item Request is verified.
                 $name = $this->text($l['description'] ?? null, 400);
                 if ($name === null) {
                     throw ValidationException::withMessages(["lines.{$i}.description" => 'Isi uraian baris '.($i + 1).'.']);
                 }
                 $qty = MrpQty::positive($l['qty'] ?? null, "lines.{$i}.qty", MrpQty::SCALE, "Jumlah {$name}");
                 $unit = $this->text($l['unit'] ?? null, 20);
-                $row = ['line_type' => 'TEXT', 'item_id' => null, 'item_code' => null, 'description' => $name, 'qty' => $qty, 'unit' => $unit ? mb_strtoupper($unit) : null,
+                $row = ['line_type' => $type, 'item_id' => null, 'item_code' => null, 'description' => $name, 'qty' => $qty, 'unit' => $unit ? mb_strtoupper($unit) : null,
                     'unit_ratio' => 1, 'base_qty' => 0, 'base_unit' => null];
             } else {
                 $item = $items->get((int) ($l['item_id'] ?? 0));
@@ -588,7 +633,8 @@ class SalesQuotationService
             }
             $total = UomConverter::roundDec(bcmul(bcmul(MrpQty::dec($row['qty']), MrpQty::dec($price), 8), bcdiv(bcsub('100', MrpQty::dec($disc), 4), '100', 8), 8), 2);
             $subtotal = bcadd($subtotal, $total, 2);
-            $lines[] = $row + ['price' => $price, 'discount_pct' => $disc, 'line_total' => $total, 'note' => $this->text($l['note'] ?? null, 255), 'sort' => $i];
+            $lines[] = $row + ['price' => $price, 'discount_pct' => $disc, 'line_total' => $total, 'note' => $this->text($l['note'] ?? null, 255), 'sort' => $i]
+                + ($form ? ['section' => $this->text($l['section'] ?? null, 100)] : []);
         }
         if ($lines === []) {
             throw ValidationException::withMessages(['lines' => 'Tambahkan minimal satu baris.']);
@@ -600,7 +646,7 @@ class SalesQuotationService
             'delivery_address' => $this->text($data['delivery_address'] ?? null, 255), 'delivery_method' => $method, 'delivery_note' => $this->text($data['delivery_note'] ?? null, 150),
             'delivery_terms' => $this->text($data['delivery_terms'] ?? null, 255), 'payment_terms' => $this->text($data['payment_terms'] ?? null, 100),
             'ppn_rate' => $ppn, 'notes' => $this->text($data['notes'] ?? null), 'subtotal' => $subtotal, 'ppn_amount' => $tax, 'total' => bcadd($subtotal, $tax, 2),
-        ], $lines];
+        ] + $head, $lines];
     }
 
     /** @return array{0:string, 1:string} the price and the discount of a line, checked */

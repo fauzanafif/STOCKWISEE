@@ -1,6 +1,7 @@
 import { Package, Store, Truck } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { Input } from '@/components/ui/input'
+import { Select } from '@/components/ui/select'
 
 export type DeliveryMethod = 'DELIVERY' | 'PICKUP' | 'COURIER'
 
@@ -30,6 +31,19 @@ export function DeliveryMethodField({ value, note, onChange, onNote }: { value: 
           )
         })}
       </div>
+      {value && <Input aria-label="Delivery note" maxLength={150} placeholder={DELIVERY_METHOD[value].note} value={note} onChange={(e) => onNote(e.target.value)} />}
+    </div>
+  )
+}
+
+/** The same choice as a dropdown, with the note beside it (the Sales Quotation form). Empty = not chosen yet. */
+export function DeliveryMethodSelect({ value, note, onChange, onNote }: { value: DeliveryMethod | ''; note: string; onChange: (m: DeliveryMethod | '') => void; onNote: (n: string) => void }) {
+  return (
+    <div className="grid gap-2 sm:grid-cols-2">
+      <Select aria-label="Delivery method" value={value} onChange={(e) => onChange(e.target.value as DeliveryMethod | '')}>
+        <option value="">Pilih Pengiriman</option>
+        {(Object.keys(DELIVERY_METHOD) as DeliveryMethod[]).map((k) => <option key={k} value={k}>{DELIVERY_METHOD[k].label}</option>)}
+      </Select>
       {value && <Input aria-label="Delivery note" maxLength={150} placeholder={DELIVERY_METHOD[value].note} value={note} onChange={(e) => onNote(e.target.value)} />}
     </div>
   )

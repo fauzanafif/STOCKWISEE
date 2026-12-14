@@ -160,6 +160,8 @@ export const NAV: NavGroup[] = [
     items: [
       { to: '/items?kind=BARANG', label: 'Barang', icon: Package, keywords: 'items master barang stok produk', permissions: ['item.view'] },
       { to: '/items?kind=JASA', label: 'Jasa', icon: Wrench, keywords: 'services master jasa servis layanan', permissions: ['item.view'] },
+      // shown in Inventory › Products beside Barang and Jasa; same icon as Barang (the user wants no Liquid icon of its own)
+      { to: '/items?kind=LIQUID', label: 'Liquid', icon: Package, keywords: 'liquid gas cair master produk', permissions: ['item.view'] },
       { to: '/warehouses', label: 'Warehouses', icon: WarehouseIcon, keywords: 'master gudang rak lokasi zona baris kolom bin warehouse rack location', permissions: ['master.warehouse.view'] },
       { to: '/customers', label: 'Customers', icon: Contact, keywords: 'master pelanggan customer', permissions: ['master.customer.manage'] },
       { to: '/vendors', label: 'Vendor', icon: Store, keywords: 'master vendor supplier pemasok', permissions: ['master.vendor.view'] },

@@ -139,6 +139,28 @@ class SalesQuotationTest extends TestCase
         $this->getJson('/api/sales-quotations?search=pulpen+pelanggan')->assertOk()->assertJsonPath('meta.total', 1);
     }
 
+    public function test_the_form_keeps_business_unit_contact_workshop_terms_and_sections(): void
+    {
+        $this->asSales();
+        $workshop = DB::table('workshops')->insertGetId(['name' => 'WS CILEGON', 'is_active' => true, 'created_at' => now(), 'updated_at' => now()]);
+        $liquid = Item::factory()->create(['code' => 'LIQ.001', 'description' => 'LIQUID NITROGEN', 'unit_id' => $this->pen->unit_id, 'is_active' => true, 'product_kind' => 'LIQUID']);
+        $q = $this->postJson('/api/sales-quotations', $this->payload([
+            'contact_person' => 'Budi', 'workshop_id' => $workshop, 'sender_name' => 'SARI', 'terms_conditions' => 'Harga belum termasuk ongkir', 'rfq_reference' => 'RFQ-77',
+            'lines' => [['item_id' => $this->pen->id, 'qty' => 1, 'price' => 1000, 'section' => 'Area A'], ['item_id' => $liquid->id, 'qty' => 2, 'price' => 500]],
+        ]))->assertCreated()->json('data');
+        $this->assertSame(['Surya Inti Gas', 'Budi', 'WS CILEGON', 'SARI', 'Harga belum termasuk ongkir', 'RFQ-77'],
+            [$q['business_unit'], $q['contact_person'], $q['workshop_name'], $q['sender_name'], $q['terms_conditions'], $q['rfq_reference']]);
+        $this->assertSame(['Area A', null], array_column($q['lines'], 'section'));
+        $this->assertSame('LIQUID', $q['lines'][1]['kind']);
+        $this->postJson('/api/sales-quotations', $this->payload(['business_unit' => 'PT LAIN']))->assertStatus(422);
+        $this->postJson('/api/sales-quotations', $this->payload(['workshop_id' => 999999]))->assertStatus(422);
+        $opts = $this->getJson("/api/sales-quotations/form-options?customer_id={$this->customer->id}")->assertOk()->json('data');
+        $this->assertSame(['Budi'], $opts['contacts']);
+        $this->assertSame('Harga belum termasuk ongkir', $opts['last_terms']);
+        $this->assertSame(['LIQ.001'], array_column($this->getJson('/api/items/lookup?search=LIQ&kind=LIQUID')->assertOk()->json('data'), 'code'));
+        $this->assertSame([], $this->getJson('/api/items/lookup?search=LIQ&kind=BARANG')->json('data'));
+    }
+
     public function test_it_is_locked_once_submitted_and_only_the_direktur_decides(): void
     {
         $q = $this->postJson('/api/sales-quotations', $this->payload())->json('data');
@@ -432,5 +454,42 @@ class SalesQuotationTest extends TestCase
         $this->assertSame(['UPDATED', 'CREATED'], array_column($history, 'action'));
         $this->assertSame(['4800', '4500'], $history[0]['changes']['price']);
         $this->assertEquals(5000, $this->getJson("/api/sales-quotations/{$q['id']}")->json('data.lines.0.price')); // the quotation keeps its own price
+    }
+
+    public function test_an_approved_quotation_becomes_sales_information_history_for_the_customer(): void
+    {
+        [$id] = $this->approvedQuotation(['terms_conditions' => 'Harga franco Cilegon']);
+        $this->asSales();
+        $rows = collect($this->getJson("/api/sales-information?customer_id={$this->customer->id}")->assertOk()->json('data'))->sortBy('id')->values();
+        $this->assertCount(3, $rows); // the two items and the text line
+        $pen = $rows->firstWhere('item_id', $this->pen->id);
+        $this->assertEquals([5000, 10, 10, 'PCS', $id], [$pen['price'], $pen['qty'], $pen['discount_pct'], $pen['unit'], $pen['sales_quotation_id']]);
+        $this->assertStringContainsString('PEN.001', $pen['title']);
+        $this->assertStringContainsString('Harga franco Cilegon', $pen['content']);
+        $this->assertNotNull($pen['sales_quotation_label']);
+        $this->assertSame(3, DB::table('sales_information_events')->where('action', 'FROM_SQ')->count());
+        // the next quotation for this customer shows it as a reference
+        $next = $this->postJson('/api/sales-quotations', $this->payload())->json('data');
+        $this->assertContains($pen['id'], array_column($next['references'], 'id'));
+    }
+
+    public function test_goods_may_be_named_freely_and_the_warehouse_picks_the_item(): void
+    {
+        [$id, $at] = $this->approvedQuotation(['lines' => [
+            ['item_id' => $this->pen->id, 'qty' => 2, 'price' => 5000],
+            ['line_type' => 'FREE', 'description' => 'Regulator oksigen kuningan', 'qty' => 3, 'unit' => 'pcs', 'price' => 250000],
+        ]]);
+        $q = $this->getJson($at)->json('data');
+        $this->assertSame(['FREE', null, 'PCS', 'FREE'], [$q['lines'][1]['line_type'], $q['lines'][1]['item_id'], $q['lines'][1]['unit'], $q['lines'][1]['kind']]);
+        $this->uploadPo($at);
+        $this->checkPo($at)->assertOk()->assertJsonPath('data.po.status', 'VERIFIED');
+        $so = $this->postJson("{$at}/confirm")->assertCreated()->json('data');
+        $order = $this->getJson("/api/sales-orders/{$so['id']}")->json('data');
+        $this->assertSame([false, false], array_column($order['lines'], 'non_stock')); // goods, unlike a text line
+        // the warehouse gets it as typed, with no item: admin gudang matches it to the master when verifying
+        $lines = DB::table('item_request_lines')->where('item_request_id', $order['requests'][0]['id'])->orderBy('id')->get();
+        $this->assertEquals([$this->pen->id, null], $lines->pluck('item_id')->all());
+        $this->assertSame('Regulator oksigen kuningan', $lines[1]->deskripsi_barang);
+        $this->postJson('/api/sales-quotations', $this->payload(['lines' => [['line_type' => 'FREE', 'description' => ' ', 'qty' => 1, 'price' => 1]]]))->assertStatus(422);
     }
 }

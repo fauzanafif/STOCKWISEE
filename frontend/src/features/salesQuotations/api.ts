@@ -54,8 +54,9 @@ export interface Sq {
 }
 
 export interface SqLine {
-  id: number; line_type: 'ITEM' | 'TEXT'; item_id: number | null; item_code: string | null; description: string | null; kind: string
+  id: number; line_type: 'ITEM' | 'FREE' | 'TEXT'; item_id: number | null; item_code: string | null; description: string | null; kind: string
   qty: number; unit: string | null; base_qty: number; base_unit: string | null; price: number; discount_pct: number; line_total: number; note: string | null
+  section?: string | null
   po_qty: number | null; po_price: number | null
 }
 
@@ -68,6 +69,10 @@ export interface SqDetail extends Sq {
   customer_id: number; customer: Customer | null
   delivery_address: string | null; delivery_method: DeliveryMethod | null; delivery_note: string | null; delivery_terms: string | null; payment_terms: string | null; notes: string | null
   ppn_rate: number; subtotal: number; ppn_amount: number
+  /** false until migration 2026_12_14_100000 has run: the fields below are not kept yet */
+  form_ready?: boolean
+  business_unit?: string | null; contact_person?: string | null; workshop_id?: number | null; workshop_name?: string | null
+  sender_name?: string | null; terms_conditions?: string | null; rfq_reference?: string | null
   created_by_name: string | null; created_at: string | null
   submitted: Step; approved: Step; confirmed: Step; cancelled: Step; cancel_reason: string | null
   decision: { value: 'APPROVED' | 'REJECTED' | 'REVISION'; note: string | null; at: string | null; by: string | null } | null
@@ -90,7 +95,21 @@ export interface SqDetail extends Sq {
 export interface SqPayload {
   customer_id: number; quotation_date: string; valid_until: string; delivery_address: string | null; delivery_method: DeliveryMethod | null; delivery_note: string | null
   delivery_terms: string | null; payment_terms: string | null; ppn_rate: number; notes: string | null
-  lines: { line_type: 'ITEM' | 'TEXT'; item_id: number | null; description: string | null; qty: string; unit: string | null; price: string; discount_pct: string; note: string | null }[]
+  business_unit: string | null; contact_person: string | null; workshop_id: number | null; sender_name: string | null; terms_conditions: string | null; rfq_reference: string | null
+  lines: { line_type: 'ITEM' | 'FREE' | 'TEXT'; item_id: number | null; description: string | null; qty: string; unit: string | null; price: string; discount_pct: string; note: string | null; section: string | null }[]
+}
+
+export interface SqFormOptions {
+  form_ready: boolean; business_units: string[]; workshops: { id: number; name: string }[]; contacts: string[]; last_terms: string | null
+}
+
+/** Business units, workshops, and the contact persons / last terms used for this customer. */
+export function useSqFormOptions(customerId: number | null) {
+  return useQuery({
+    queryKey: [KEY, 'form-options', customerId],
+    queryFn: async () => (await api.get<{ data: SqFormOptions }>('/api/sales-quotations/form-options', { params: { customer_id: customerId ?? undefined } })).data.data,
+    placeholderData: keepPreviousData,
+  })
 }
 
 const KEY = 'sales-quotations'
@@ -159,9 +178,11 @@ export interface SiRow {
   customer_id: number | null; customer_name: string | null; item_id: number | null; item_code: string | null; item_name: string | null
   price: number | null; unit: string | null; payment_terms: string | null; delivery_terms: string | null
   valid_from: string | null; valid_until: string | null; is_active: boolean; updated_at: string | null
+  /** written by an approved quotation (the history of what was quoted to this customer) */
+  sales_quotation_id?: number | null; sales_quotation_label?: string | null; qty?: number | null; discount_pct?: number | null
 }
 export interface SiDetail extends SiRow { history: { id: number; action: string; changes: Record<string, [string | null, string | null]>; user_name: string | null; at: string | null }[] }
-export type SiPayload = Omit<SiRow, 'id' | 'kind_label' | 'customer_name' | 'item_code' | 'item_name' | 'updated_at'>
+export type SiPayload = Omit<SiRow, 'id' | 'kind_label' | 'customer_name' | 'item_code' | 'item_name' | 'updated_at' | 'sales_quotation_id' | 'sales_quotation_label' | 'qty' | 'discount_pct'>
 
 export function useSis(params: { search?: string; kind?: string; active?: string; customer_id?: number; page?: number }) {
   return useQuery({ queryKey: ['sales-information', 'list', params], queryFn: async () => (await api.get<Paginated<SiRow>>('/api/sales-information', { params })).data, placeholderData: keepPreviousData })

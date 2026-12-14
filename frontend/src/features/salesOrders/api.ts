@@ -49,7 +49,7 @@ export interface So {
 }
 
 export interface SoLine {
-  id: number; item_id: number | null; item_code: string | null; description: string | null; kind: 'BARANG' | 'JASA' | 'TEXT'
+  id: number; item_id: number | null; item_code: string | null; description: string | null; kind: 'BARANG' | 'JASA' | 'LIQUID' | 'TEXT'
   /** a text line of the quotation (service, description): never asked from the warehouse */
   non_stock?: boolean
   /** free stock of the item now (a guide; stock leaves at the Delivery Order handover) */

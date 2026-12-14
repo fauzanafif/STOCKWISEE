@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { Link } from 'react-router-dom'
 import { BookOpenText, Loader2, Plus, X } from 'lucide-react'
 import { useAuth } from '@/auth/AuthContext'
 import { apiErrorMessage } from '@/lib/api'
@@ -25,10 +26,17 @@ const rupiah = (n: number) => 'Rp ' + n.toLocaleString('id-ID')
 const FIELD: Record<string, string> = { kind: 'Kind', customer_id: 'Customer', item_id: 'Item', title: 'Title', content: 'Content', price: 'Price', unit: 'Unit', payment_terms: 'Payment terms', delivery_terms: 'Delivery terms', valid_from: 'Valid from', valid_until: 'Valid until', is_active: 'Active' }
 
 const columns: Column<SiRow>[] = [
-  { key: 'title', header: 'Information', cell: (r) => <div className="leading-tight"><div className="font-medium">{r.title}</div><div className="text-xs text-muted-foreground">{SI_KIND[r.kind]}</div></div> },
+  { key: 'title', header: 'Information', cell: (r) => (
+    <div className="leading-tight"><div className="font-medium">{r.title}</div>
+      <div className="text-xs text-muted-foreground">{r.sales_quotation_id
+        ? <>From <Link className="text-primary underline" to={`/sales-quotations/${r.sales_quotation_id}`} onClick={(e) => e.stopPropagation()}>{r.sales_quotation_label ?? 'quotation'}</Link> (approved)</>
+        : SI_KIND[r.kind]}</div>
+    </div>
+  ) },
   { key: 'customer', header: 'Customer', cell: (r) => r.customer_name ?? <span className="text-muted-foreground">All customers</span> },
   { key: 'item', header: 'Item', cell: (r) => (r.item_code ? <div className="leading-tight"><div>{r.item_name}</div><div className="text-xs text-muted-foreground">{r.item_code}</div></div> : <span className="text-muted-foreground">—</span>) },
-  { key: 'price', header: 'Price', className: 'text-right', cell: (r) => <span className="whitespace-nowrap tabular-nums">{r.price != null ? `${rupiah(r.price)}${r.unit ? ` / ${r.unit}` : ''}` : ''}</span> },
+  { key: 'price', header: 'Price', className: 'text-right', cell: (r) => <div><span className="whitespace-nowrap tabular-nums">{r.price != null ? `${rupiah(r.price)}${r.unit ? ` / ${r.unit}` : ''}` : ''}</span>
+    {r.qty != null && <div className="text-xs text-muted-foreground">qty {r.qty.toLocaleString('id-ID')}{r.discount_pct ? ` · disc ${r.discount_pct}%` : ''}</div>}</div> },
   { key: 'terms', header: 'Terms', cell: (r) => <span className="text-xs text-muted-foreground">{[r.payment_terms, r.delivery_terms].filter(Boolean).join(' · ')}</span> },
   { key: 'valid', header: 'Valid', cell: (r) => <span className="whitespace-nowrap text-xs">{r.valid_from || r.valid_until ? `${fmtDate(r.valid_from) || '…'} – ${fmtDate(r.valid_until) || '…'}` : 'Always'}</span> },
   { key: 'active', header: '', cell: (r) => (r.is_active ? null : <Badge variant="neutral">Archived</Badge>) },
@@ -92,7 +100,7 @@ function SiForm({ row, onClose }: { row: SiRow | null; onClose: () => void }) {
         <div className="mt-4 border-t pt-3">
           <div className="mb-1 text-xs font-medium text-muted-foreground">History</div>
           <ul className="space-y-1 text-xs">{detail.data!.history.map((h) => (
-            <li key={h.id}><span className="font-medium">{h.action.toLowerCase()}</span> · {h.user_name ?? '-'} · {fmtDateTime(h.at)}
+            <li key={h.id}><span className="font-medium">{h.action === 'FROM_SQ' ? 'from approved quotation' : h.action.toLowerCase()}</span> · {h.user_name ?? '-'} · {fmtDateTime(h.at)}
               {Object.entries(h.changes).map(([k, [a, b]]) => <div key={k} className="ml-3 text-muted-foreground">{FIELD[k] ?? k}: {a ?? '—'} → {b ?? '—'}</div>)}</li>
           ))}</ul>
         </div>

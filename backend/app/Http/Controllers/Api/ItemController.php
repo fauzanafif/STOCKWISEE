@@ -138,6 +138,8 @@ class ItemController extends Controller
         $items = Item::query()
             ->where('is_active', true)
             ->named($search)
+            // ?kind=BARANG|JASA|LIQUID: one kind only (the Sales Quotation tabs)
+            ->when(in_array($kind = strtoupper($request->string('kind')->value()), ['BARANG', 'JASA', 'LIQUID'], true), fn ($q) => $q->where('product_kind', $kind))
             ->with(['unit:id,code', 'snapshot:item_id,available,stock_known'])
             ->orderBy('code')
             ->limit(15)
@@ -153,6 +155,7 @@ class ItemController extends Controller
                 'stock_known' => (bool) ($i->snapshot?->stock_known ?? false),
                 // tracked by serial number: a Receipt form ticks "has serial numbers" for it
                 'manage_sn' => (bool) $i->manage_sn,
+                'kind' => $i->product_kind ?? 'BARANG',
             ]);
 
         return response()->json(['data' => $items]);

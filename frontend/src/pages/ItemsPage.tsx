@@ -194,7 +194,7 @@ export function ItemsPage() {
       key: 'kind',
       header: 'Type',
       className: 'whitespace-nowrap',
-      cell: (r) => <Badge variant={r.product_kind === 'JASA' ? 'warning' : 'neutral'}>{r.product_kind === 'JASA' ? 'Services' : 'Item'}</Badge>,
+      cell: (r) => <Badge variant={r.product_kind === 'JASA' ? 'warning' : r.product_kind === 'LIQUID' ? 'default' : 'neutral'}>{r.product_kind === 'JASA' ? 'Services' : r.product_kind === 'LIQUID' ? 'Liquid' : 'Item'}</Badge>,
     },
     { key: 'induk', header: 'Main Category', className: 'whitespace-nowrap', cell: (r) => r.category_breakdown?.induk ?? '—' },
     { key: 'anak1', header: 'Sub Category 1', className: 'whitespace-nowrap', cell: (r) => r.category_breakdown?.anak_1 ?? '—' },
@@ -316,7 +316,7 @@ export function ItemsPage() {
   return (
     <div className="space-y-4">
       <PageHeader
-        title={kind === 'JASA' ? 'Master Data · Services' : kind === 'BARANG' ? 'Master Data · Items' : 'Master Data · Items & Services'}
+        title={kind === 'JASA' ? 'Master Data · Services' : kind === 'BARANG' ? 'Master Data · Items' : kind === 'LIQUID' ? 'Master Data · Liquid' : 'Master Data · Items & Services'}
         subtitle={`${data ? `${data.meta.total.toLocaleString('id-ID')} product` : 'Loading…'} — items (with stock) and services, with their categories`}
         icon={<Package className="size-5" />}
         actions={
@@ -334,7 +334,7 @@ export function ItemsPage() {
 
       {/* Semua / Barang / Jasa */}
       <div className="inline-flex rounded-lg border bg-card p-0.5" role="tablist" aria-label="Product type">
-        {([['', 'All'], ['BARANG', 'Item'], ['JASA', 'Services']] as const).map(([k, label]) => (
+        {([['', 'All'], ['BARANG', 'Item'], ['LIQUID', 'Liquid'], ['JASA', 'Services']] as const).map(([k, label]) => (
           <button key={k || 'all'} type="button" role="tab" aria-selected={kind === k} onClick={() => setKind(k)}
             className={kind === k ? 'rounded-md bg-primary/10 px-4 py-1.5 text-sm font-medium text-primary' : 'rounded-md px-4 py-1.5 text-sm text-muted-foreground hover:bg-muted hover:text-foreground'}>
             {label}

@@ -68,6 +68,9 @@ class SalesQuotationController extends Controller
     public function show(Request $request, SalesQuotation $quotation): JsonResponse
     {
         $q = $quotation->load('responsible:id,name', 'creator:id,name', 'customer');
+        if (SalesQuotation::formReady()) {
+            $q->load('workshop:id,name');
+        }
         $user = $request->user();
         $root = SalesQuotation::find($q->rootId());
         $order = $this->service->order($q);
@@ -86,6 +89,8 @@ class SalesQuotationController extends Controller
             'customer_id' => $q->customer_id, 'customer' => $q->customer?->only('id', 'name', 'code', 'address', 'phone', 'email', 'tax_no'),
             'delivery_address' => $q->delivery_address, 'delivery_method' => $q->delivery_method, 'delivery_note' => $q->delivery_note,
             'delivery_terms' => $q->delivery_terms, 'payment_terms' => $q->payment_terms, 'notes' => $q->notes,
+            'form_ready' => SalesQuotation::formReady(), 'business_unit' => $q->business_unit, 'contact_person' => $q->contact_person, 'workshop_id' => $q->workshop_id,
+            'workshop_name' => $q->workshop_id ? $q->workshop?->name : null, 'sender_name' => $q->sender_name, 'terms_conditions' => $q->terms_conditions, 'rfq_reference' => $q->rfq_reference,
             'ppn_rate' => (float) $q->ppn_rate, 'subtotal' => (float) $q->subtotal, 'ppn_amount' => (float) $q->ppn_amount,
             'created_by_name' => $q->creator?->name, 'created_at' => $this->iso($q->created_at),
             'submitted' => $step('submitted', 'submitted_by'), 'approved' => $step('approved', 'approved_by'),
@@ -96,9 +101,9 @@ class SalesQuotationController extends Controller
                 'differences' => $q->po_mismatch ? json_decode($q->po_mismatch, true) : []],
             'link' => $root?->link_token ? ['path' => "/quotation/{$root->link_token}", 'created_at' => $this->iso($root->link_created_at), 'viewed_at' => $this->iso($root->link_viewed_at)] : null,
             'lines' => $q->lines()->with('item:id,product_kind')->get()->map(fn ($l) => [
-                'id' => $l->id, 'line_type' => $l->line_type, 'item_id' => $l->item_id, 'item_code' => $l->item_code, 'description' => $l->description, 'kind' => $l->item?->product_kind ?? ($l->line_type === 'TEXT' ? 'TEXT' : 'BARANG'),
+                'id' => $l->id, 'line_type' => $l->line_type, 'item_id' => $l->item_id, 'item_code' => $l->item_code, 'description' => $l->description, 'kind' => $l->item?->product_kind ?? ($l->line_type === 'ITEM' ? 'BARANG' : $l->line_type),
                 'qty' => MrpQty::num($l->qty), 'unit' => $l->unit, 'base_qty' => MrpQty::num($l->base_qty), 'base_unit' => $l->base_unit,
-                'price' => (float) $l->price, 'discount_pct' => (float) $l->discount_pct, 'line_total' => (float) $l->line_total, 'note' => $l->note,
+                'price' => (float) $l->price, 'discount_pct' => (float) $l->discount_pct, 'line_total' => (float) $l->line_total, 'note' => $l->note, 'section' => $l->section,
                 'po_qty' => $l->po_qty === null ? null : MrpQty::num($l->po_qty), 'po_price' => $l->po_price === null ? null : (float) $l->po_price,
             ]),
             'changes' => $this->service->changes($q),
@@ -130,6 +135,22 @@ class SalesQuotationController extends Controller
                 ->get(['e.id', 'e.action', 'e.note', 'e.created_at', 'u.name as user_name', 'e.actor_name', 'v.revision'])
                 ->map(fn ($e) => ['id' => $e->id, 'action' => $e->action, 'note' => $e->note, 'user_name' => $e->user_name ?? ($e->actor_name ? "{$e->actor_name} (pelanggan)" : null),
                     'revision' => (int) $e->revision, 'at' => $this->iso($e->created_at)]),
+        ]]);
+    }
+
+    /** What the form offers: our business units, workshops, the contact persons and the last terms used for a customer. */
+    public function formOptions(Request $request): JsonResponse
+    {
+        $ready = SalesQuotation::formReady();
+        $customer = (int) $request->integer('customer_id');
+        $past = $ready ? SalesQuotation::query()->where('customer_id', $customer)->whereNotNull('contact_person') : null;
+
+        return response()->json(['data' => [
+            'form_ready' => $ready,
+            'business_units' => SalesQuotation::BUSINESS_UNITS,
+            'workshops' => DB::table('workshops')->where('is_active', true)->orderBy('name')->get(['id', 'name']),
+            'contacts' => $customer && $past ? $past->orderByDesc('id')->pluck('contact_person')->unique()->take(20)->values() : [],
+            'last_terms' => $ready ? SalesQuotation::query()->whereNotNull('terms_conditions')->when($customer, fn ($x) => $x->where('customer_id', $customer))->orderByDesc('id')->value('terms_conditions') : null,
         ]]);
     }
 
@@ -295,8 +316,15 @@ class SalesQuotationController extends Controller
             'payment_terms' => ['nullable', 'string', 'max:100'],
             'ppn_rate' => ['nullable', 'numeric'],
             'notes' => ['nullable', 'string', 'max:2000'],
+            'business_unit' => ['nullable', 'string', 'max:100'],
+            'contact_person' => ['nullable', 'string', 'max:150'],
+            'workshop_id' => ['nullable', 'integer'],
+            'sender_name' => ['nullable', 'string', 'max:150'],
+            'terms_conditions' => ['nullable', 'string', 'max:5000'],
+            'rfq_reference' => ['nullable', 'string', 'max:100'],
+            'lines.*.section' => ['nullable', 'string', 'max:100'],
             'lines' => ['required', 'array', 'min:1', 'max:200'],
-            'lines.*.line_type' => ['nullable', Rule::in(['ITEM', 'TEXT'])],
+            'lines.*.line_type' => ['nullable', Rule::in(['ITEM', 'FREE', 'TEXT'])],
             'lines.*.item_id' => ['nullable', 'integer'],
             'lines.*.description' => ['nullable', 'string', 'max:400'],
             'lines.*.qty' => ['required'],

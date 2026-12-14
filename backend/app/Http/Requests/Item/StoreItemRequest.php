@@ -21,7 +21,7 @@ class StoreItemRequest extends FormRequest
             'unit_id' => ['nullable', 'integer', Rule::exists('units', 'id'), // UOM: one its category allows (Master UOM › Parent Category; none set: the fixed list ItemOptions::UOM)
                 \App\Services\Uom\CategoryUomRules::itemUnitRule($this, null)],
             'item_type' => ['sometimes', Rule::in(['CONSUMABLE', 'SERIALIZED', 'ASSET_PART', 'TYRE', 'MANUFACTURED'])],
-            'product_kind' => ['sometimes', Rule::in(['BARANG', 'JASA'])],
+            'product_kind' => ['sometimes', Rule::in(['BARANG', 'JASA', 'LIQUID'])],
             'needs_blueprint' => ['sometimes', 'boolean'],
             'lead_time_days' => ['nullable', 'integer', 'min:0', 'max:3650'],
             'default_warehouse_id' => ['nullable', 'integer', Rule::exists('warehouses', 'id')],

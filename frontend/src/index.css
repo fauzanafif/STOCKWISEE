@@ -177,3 +177,20 @@
 .sw-halo { animation: sw-halo 4.5s ease-in-out infinite; }
 /* no motion for who asked the system for less */
 @media (prefers-reduced-motion: reduce) { .sw-aurora > i, .sw-rise, .sw-float, .sw-turn, .sw-halo { animation: none !important; } }
+
+/* Login: drifting glows, a light that follows the cursor (set by LoginPage's useCursorLight), a card that leans toward it */
+.sw-login-blob { animation: sw-drift-a 14s ease-in-out infinite alternate; }
+.sw-login-blob:nth-of-type(2) { animation-name: sw-drift-b; animation-duration: 17s; }
+.sw-login-blob:nth-of-type(3) { animation-name: sw-glow; animation-duration: 7s; }
+.sw-login-cursor { opacity: 0; transition: opacity .6s ease;
+  background: radial-gradient(520px circle at var(--mx, 50%) var(--my, 50%), hsl(var(--primary) / .16), transparent 60%),
+              radial-gradient(140px circle at var(--mx, 50%) var(--my, 50%), rgb(99 102 241 / .14), transparent 70%); }
+.sw-login[data-lit] .sw-login-cursor { opacity: 1; }
+.sw-login-card { transform: perspective(1100px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg)); transform-style: preserve-3d;
+  box-shadow: var(--sx, 0px) var(--sy, 18px) 50px -12px rgb(15 23 42 / .22), 0 2px 6px rgb(15 23 42 / .05); transition: box-shadow .2s ease; }
+.dark .sw-login-card { box-shadow: var(--sx, 0px) var(--sy, 18px) 50px -12px rgb(0 0 0 / .6); }
+.sw-login-shine { opacity: 0; transition: opacity .5s ease; background: radial-gradient(320px circle at var(--cx, 50%) var(--cy, 0%), rgb(255 255 255 / .55), transparent 65%); mix-blend-mode: soft-light; }
+.sw-login[data-lit] .sw-login-shine { opacity: 1; }
+.sw-login-bar { background-size: 200% 100%; animation: sw-login-bar 6s linear infinite; }
+@keyframes sw-login-bar { to { background-position: 200% 0 } }
+@media (prefers-reduced-motion: reduce) { .sw-login-blob, .sw-login-bar { animation: none !important; } .sw-login-card { transform: none; } }

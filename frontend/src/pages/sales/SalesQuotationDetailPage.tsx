@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { Fragment, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { AlertTriangle, Ban, CheckCircle2, ClipboardCheck, Copy, FilePlus2, GitBranch, Link2, Loader2, MessageSquareReply, Paperclip, Pencil, Send, ShoppingBag, Undo2, XCircle } from 'lucide-react'
 import { useQueryClient } from '@tanstack/react-query'
@@ -35,12 +35,16 @@ export function SqLines({ sq }: { sq: SqDetail }) {
           {po && <><th className="px-3 py-2 text-right">PO qty</th><th className="px-3 py-2 text-right">PO price</th></>}
         </tr></thead>
         <tbody>
-          {sq.lines.map((l) => {
+          {sq.lines.map((l, i) => {
             const qtyOff = po && l.po_qty !== null && l.po_qty !== l.qty
             const priceOff = po && l.po_price !== null && l.po_price !== l.price
+            // a section header where the section changes (lines are saved section by section)
+            const head = !!l.section && l.section !== (i > 0 ? sq.lines[i - 1].section ?? null : null)
             return (
-              <tr key={l.id} className="border-t">
-                <td className="px-3 py-2"><div className="font-medium">{l.description}</div><div className="text-xs text-muted-foreground">{l.line_type === 'TEXT' ? 'Text line · no stock' : l.item_code}{l.note ? ` · ${l.note}` : ''}</div></td>
+              <Fragment key={l.id}>
+              {head && <tr className="border-t bg-muted/30"><td colSpan={po ? 7 : 5} className="px-3 py-1.5 text-xs font-semibold">{l.section}</td></tr>}
+              <tr className="border-t">
+                <td className="px-3 py-2"><div className="font-medium">{l.description}</div><div className="text-xs text-muted-foreground">{l.line_type === 'TEXT' ? 'Text line · no stock' : l.line_type === 'FREE' ? 'Nama bebas · item dipilih admin gudang' : `${l.item_code}${l.kind === 'LIQUID' ? ' · Liquid' : l.kind === 'JASA' ? ' · Jasa' : ''}`}{l.note ? ` · ${l.note}` : ''}</div></td>
                 <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums">{fmtQty(l.qty)} {l.unit}</td>
                 <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums">{rupiah(l.price)}</td>
                 <td className="px-3 py-2 text-right tabular-nums">{l.discount_pct ? `${fmtQty(l.discount_pct)}%` : ''}</td>
@@ -50,6 +54,7 @@ export function SqLines({ sq }: { sq: SqDetail }) {
                   <td className={cn('whitespace-nowrap px-3 py-2 text-right tabular-nums', priceOff && 'font-semibold text-red-700')}>{l.po_price === null ? '-' : rupiah(l.po_price)}</td>
                 </>}
               </tr>
+              </Fragment>
             )
           })}
         </tbody>
@@ -146,17 +151,15 @@ function CheckPoModal({ sq, onClose }: { sq: SqDetail; onClose: () => void }) {
   const step = useSqStep(sq.id)
   const [number, setNumber] = useState(sq.po.number ?? '')
   const [date, setDate] = useState(sq.po.date ?? new Date().toLocaleDateString('en-CA'))
-  const [customerOk, setCustomerOk] = useState(true)
-  const [termsOk, setTermsOk] = useState(true)
   const [extra, setExtra] = useState('')
   const [lines, setLines] = useState<Record<number, { qty: string; price: string }>>(() => Object.fromEntries(sq.lines.map((l) => [l.id, { qty: String(l.po_qty ?? l.qty), price: String(l.po_price ?? l.price) }])))
   const [err, setErr] = useState<string | null>(null)
   const hasPo = sq.attachments.some((a) => a.kind === 'PO')
-  const differs = sq.lines.filter((l) => Number(lines[l.id]?.qty || 0) !== l.qty || (lines[l.id]?.price !== '' && Number(lines[l.id]?.price) !== l.price)).length + (customerOk ? 0 : 1) + (termsOk ? 0 : 1) + (extra.trim() ? 1 : 0)
+  const differs = sq.lines.filter((l) => Number(lines[l.id]?.qty || 0) !== l.qty || (lines[l.id]?.price !== '' && Number(lines[l.id]?.price) !== l.price)).length + (extra.trim() ? 1 : 0)
   const submit = () => {
     setErr(null)
     if (!number.trim()) return setErr("Fill in the customer's PO number.")
-    step.checkPo.mutate({ po_number: number.trim(), po_date: date, customer_matches: customerOk, terms_match: termsOk, extra_items: extra.trim() || null, lines }, {
+    step.checkPo.mutate({ po_number: number.trim(), po_date: date, customer_matches: true, terms_match: true, extra_items: extra.trim() || null, lines }, {
       onSuccess: (d) => { if (d.po.status === 'VERIFIED') toast.success('PO matches the approved quotation.'); else toast.error('The PO differs from the quotation: revise it and ask the Director again.'); onClose() },
       onError: (e) => setErr(apiErrorMessage(e)),
     })
@@ -170,9 +173,6 @@ function CheckPoModal({ sq, onClose }: { sq: SqDetail; onClose: () => void }) {
           <label className="space-y-1"><span className="text-xs text-muted-foreground">PO number *</span><Input value={number} maxLength={60} onChange={(e) => setNumber(e.target.value)} /></label>
           <label className="space-y-1"><span className="text-xs text-muted-foreground">PO date *</span><Input type="date" value={date} onChange={(e) => setDate(e.target.value)} /></label>
         </div>
-        <label className="flex items-start gap-2 text-sm"><input type="checkbox" className="mt-1" checked={customerOk} onChange={(e) => setCustomerOk(e.target.checked)} /> The PO is issued by {sq.customer_name}</label>
-        <label className="flex items-start gap-2 text-sm"><input type="checkbox" className="mt-1" checked={termsOk} onChange={(e) => setTermsOk(e.target.checked)} />
-          <span>Payment and delivery terms match: <span className="text-muted-foreground">{[sq.payment_terms && `payment ${sq.payment_terms}`, sq.delivery_terms && `delivery ${sq.delivery_terms}`, deliveryText(sq.delivery_method, sq.delivery_note)].filter(Boolean).join(' · ') || 'no terms on the quotation'}</span></span></label>
         <table className="w-full text-[13px]">
           <thead className="text-left text-xs text-muted-foreground"><tr><th className="py-1">Line</th><th className="py-1 text-right">Quotation</th><th className="w-28 py-1 text-right">PO qty</th><th className="w-32 py-1 text-right">PO price</th></tr></thead>
           <tbody>
@@ -181,7 +181,7 @@ function CheckPoModal({ sq, onClose }: { sq: SqDetail; onClose: () => void }) {
               const off = Number(v.qty || 0) !== l.qty || (v.price !== '' && Number(v.price) !== l.price)
               return (
                 <tr key={l.id} className={cn('border-t', off && 'bg-red-50 dark:bg-red-950/30')}>
-                  <td className="py-1.5 pr-2">{l.description}<div className="text-[11px] text-muted-foreground">{l.item_code ?? 'text line'}</div></td>
+                  <td className="py-1.5 pr-2">{l.description}<div className="text-[11px] text-muted-foreground">{l.item_code ?? (l.line_type === 'FREE' ? 'nama bebas' : 'jasa teks')}</div></td>
                   <td className="whitespace-nowrap py-1.5 text-right tabular-nums text-muted-foreground">{fmtQty(l.qty)} {l.unit} × {rupiah(l.price)}</td>
                   <td className="py-1.5 pl-2"><Input className="h-8 text-right" inputMode="decimal" aria-label={`PO qty ${l.description}`} value={v.qty} onChange={(e) => setLines((x) => ({ ...x, [l.id]: { ...v, qty: e.target.value } }))} placeholder="0 = missing" /></td>
                   <td className="py-1.5 pl-2"><Input className="h-8 text-right" inputMode="decimal" aria-label={`PO price ${l.description}`} value={v.price} onChange={(e) => setLines((x) => ({ ...x, [l.id]: { ...v, price: e.target.value } }))} placeholder="not stated" /></td>
@@ -363,11 +363,15 @@ export function SalesQuotationDetailPage() {
       )}
       <DocSection title="Quotation">
         <FieldGrid items={[
+          { label: 'Business Unit', value: sq.business_unit, hidden: !sq.business_unit }, { label: 'Contact Person', value: sq.contact_person, hidden: !sq.contact_person },
+          { label: 'Workshop', value: sq.workshop_name, hidden: !sq.workshop_name }, { label: 'Pengirim', value: sq.sender_name, hidden: !sq.sender_name },
+          { label: 'Referensi RFQ', value: sq.rfq_reference, hidden: !sq.rfq_reference },
           { label: 'Customer', value: sq.customer_name }, { label: 'Quotation date', value: fmtDate(sq.quotation_date) }, { label: 'Valid until', value: fmtDate(sq.valid_until) },
-          { label: 'Payment terms', value: sq.payment_terms }, { label: 'Delivery terms', value: sq.delivery_terms }, { label: 'Delivery', value: deliveryText(sq.delivery_method, sq.delivery_note) ?? '-' },
+          { label: 'Payment terms', value: sq.payment_terms, hidden: !sq.payment_terms }, { label: 'Delivery terms', value: sq.delivery_terms, hidden: !sq.delivery_terms }, { label: 'Delivery', value: deliveryText(sq.delivery_method, sq.delivery_note) ?? '-' },
           { label: 'Delivery address', value: sq.delivery_address, wide: true },
           { label: 'Customer PO', value: sq.po.number ? `${sq.po.number} · ${fmtDate(sq.po.date)}${sq.po.checked ? ` · checked by ${sq.po.checked.by}` : ''}` : null, hidden: !sq.po.number },
           { label: 'Customer answer', value: sq.customer_response ? `${RESPONSE[sq.customer_response.value].label} · ${sq.customer_response.name ?? ''}${sq.customer_response.note ? ` · "${sq.customer_response.note}"` : ''}` : null, hidden: !sq.customer_response, wide: true },
+          { label: 'Terms & Condition', value: sq.terms_conditions, hidden: !sq.terms_conditions, wide: true },
           { label: 'Notes', value: sq.notes, wide: true },
         ]} />
       </DocSection>

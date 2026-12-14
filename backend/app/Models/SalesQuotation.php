@@ -44,6 +44,15 @@ class SalesQuotation extends Model
         return SchemaCache::hasTable('sales_quotations');
     }
 
+    /** our own companies a quotation is issued by */
+    public const BUSINESS_UNITS = ['Surya Inti Gas'];
+
+    /** Until migration 2026_12_14_100000 has run the form's new fields (business unit, contact, sections …) are not kept. */
+    public static function formReady(): bool
+    {
+        return SchemaCache::hasColumn('sales_quotation_lines', 'section');
+    }
+
     public function label(): string
     {
         return $this->revision > 0 ? "{$this->number} Rev.{$this->revision}" : $this->number;
@@ -69,6 +78,11 @@ class SalesQuotation extends Model
     public function customer(): BelongsTo
     {
         return $this->belongsTo(Customer::class);
+    }
+
+    public function workshop(): BelongsTo
+    {
+        return $this->belongsTo(Workshop::class);
     }
 
     public function responsible(): BelongsTo

@@ -116,7 +116,7 @@ class SalesInformationController extends Controller
             ->where(fn ($x) => $x->whereNull('valid_until')->orWhereDate('valid_until', '>=', $today))
             ->where(fn ($x) => $x->whereNull('customer_id')->when($customerId, fn ($y) => $y->orWhere('customer_id', $customerId)))
             ->where(fn ($x) => $x->whereNull('item_id')->when($itemIds, fn ($y) => $y->orWhereIn('item_id', $itemIds)))
-            ->orderByRaw('customer_id IS NULL')->orderBy('kind')->limit(100)->get()->map(fn ($s) => self::row($s))->all();
+            ->orderByRaw('customer_id IS NULL')->orderBy('kind')->orderByDesc('id')->limit(100)->get()->map(fn ($s) => self::row($s))->all();
     }
 
     private function input(Request $request): array
@@ -190,6 +190,9 @@ class SalesInformationController extends Controller
             'customer_id' => $s->customer_id, 'customer_name' => $s->customer?->name, 'item_id' => $s->item_id, 'item_code' => $s->item?->code, 'item_name' => $s->item?->description,
             'price' => $s->price === null ? null : (float) $s->price, 'unit' => $s->unit, 'payment_terms' => $s->payment_terms, 'delivery_terms' => $s->delivery_terms,
             'valid_from' => $s->valid_from?->toDateString(), 'valid_until' => $s->valid_until?->toDateString(), 'is_active' => (bool) $s->is_active, 'updated_at' => self::iso($s->updated_at),
+            // written by an approved quotation (history), not typed by hand
+            'sales_quotation_id' => $s->sales_quotation_id ?? null, 'sales_quotation_label' => $s->sales_quotation_id ? $s->quotation?->label() : null,
+            'qty' => $s->qty === null ? null : (float) $s->qty, 'discount_pct' => $s->discount_pct === null ? null : (float) $s->discount_pct,
         ];
     }
 

@@ -921,7 +921,10 @@ function SqApproval({ task, onBack, onDone }: { task: Task; onBack: () => void; 
     <Card className="overflow-hidden">
       <DetailHeader task={task} onBack={onBack} link={`/sales-quotations/${sq.id}`} actions={<SqDecision sq={sq} onDone={onDone} />} />
       <Facts items={[['Customer', sq.customer_name], ['Quotation date', fmtDate(sq.quotation_date)], ['Valid until', fmtDate(sq.valid_until)], ['Total', <span key="t" className="tabular-nums">{rupiah(sq.total)}</span>],
-        ['Payment terms', sq.payment_terms ?? '-'], ['Delivery terms', sq.delivery_terms ?? '-']]} />
+        ...(sq.business_unit ? [['Business Unit', sq.business_unit] as [string, string]] : []), ...(sq.contact_person ? [['Contact Person', sq.contact_person] as [string, string]] : []),
+        ...(sq.workshop_name ? [['Workshop', sq.workshop_name] as [string, string]] : []), ...(sq.rfq_reference ? [['Referensi RFQ', sq.rfq_reference] as [string, string]] : []),
+        ...(sq.payment_terms ? [['Payment terms', sq.payment_terms] as [string, string]] : []), ...(sq.delivery_terms ? [['Delivery terms', sq.delivery_terms] as [string, string]] : [])]} />
+      {sq.terms_conditions && <p className="border-t px-4 py-3 text-sm whitespace-pre-wrap"><span className="text-muted-foreground">Terms &amp; Condition: </span>{sq.terms_conditions}</p>}
       {sq.notes && <p className="border-t px-4 py-3 text-sm whitespace-pre-wrap"><span className="text-muted-foreground">Notes: </span>{sq.notes}</p>}
       {sq.previous_id && <div className="border-t p-3"><SqChanges sq={sq} /></div>}
       <div className="border-t"><SqLines sq={sq} /></div>

@@ -139,13 +139,13 @@ export interface ItemLookupResult {
   manage_sn?: boolean
 }
 
-export function useItemLookup(search: string) {
+export function useItemLookup(search: string, kind?: 'BARANG' | 'JASA' | 'LIQUID') {
   return useQuery({
-    queryKey: ['items', 'lookup', search],
+    queryKey: ['items', 'lookup', search, kind ?? ''],
     enabled: search.trim().length >= 2,
     queryFn: async () => {
       const { data } = await api.get<{ data: ItemLookupResult[] }>('/api/items/lookup', {
-        params: { search },
+        params: { search, kind },
       })
       return data.data
     },

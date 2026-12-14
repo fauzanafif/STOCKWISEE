@@ -29,6 +29,17 @@ class SalesInformation extends Model
         return SchemaCache::hasTable('sales_informations');
     }
 
+    /** Until migration 2026_12_14_100000 an approved quotation writes nothing here. */
+    public static function fromQuotationReady(): bool
+    {
+        return SchemaCache::hasColumn('sales_informations', 'sales_quotation_id');
+    }
+
+    public function quotation(): BelongsTo
+    {
+        return $this->belongsTo(SalesQuotation::class, 'sales_quotation_id');
+    }
+
     public function customer(): BelongsTo
     {
         return $this->belongsTo(Customer::class);

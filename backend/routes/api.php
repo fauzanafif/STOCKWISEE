@@ -850,6 +850,7 @@ Route::middleware('auth:sanctum')->group(function (): void {
     Route::prefix('sales-quotations')->group(function (): void {
         $c = SalesQuotationController::class;
         Route::get('/', [$c, 'index'])->middleware('permission:sq.view')->name('api.sales-quotations.index');
+        Route::get('/form-options', [$c, 'formOptions'])->middleware('permission:sq.create')->name('api.sales-quotations.form-options');
         Route::get('/{quotation}', [$c, 'show'])->whereNumber('quotation')->middleware('permission:sq.view')->name('api.sales-quotations.show');
         Route::post('/', [$c, 'store'])->middleware(['permission:sq.create', 'throttle:60,1'])->name('api.sales-quotations.store');
         Route::put('/{quotation}', [$c, 'update'])->whereNumber('quotation')->middleware('permission:sq.create')->name('api.sales-quotations.update');
