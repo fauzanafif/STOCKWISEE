@@ -4,10 +4,8 @@ namespace Tests\Feature\Notifications;
 
 use App\Models\Item;
 use App\Models\ItemSafetyStock;
-use App\Models\SyncBatch;
 use App\Models\User;
 use App\Notifications\StockwiseAlert;
-use App\Services\Accurate\AccurateSyncService;
 use Database\Seeders\RbacSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
@@ -89,22 +87,6 @@ class NotificationTest extends TestCase
     // notification to the right audience, not just that the infra works
     // in isolation.
     // -----------------------------------------------------------------
-
-    public function test_sync_failure_notifies_users_who_can_view_sync_status(): void
-    {
-        $viewer = $this->actingAsRole('admin_gudang'); // holds sync.accurate.view
-        $karyawan = User::factory()->create();
-        $karyawan->roles()->attach(\App\Models\Role::where('slug', 'karyawan')->firstOrFail());
-
-        $batch = SyncBatch::create([
-            'sync_code' => 'TEST-001', 'source' => 'accurate', 'started_at' => now(), 'status' => 'RUNNING',
-        ]);
-        app(AccurateSyncService::class)->failBatch($batch, 'Backup tidak bisa direstore.');
-
-        $this->assertSame(1, $viewer->fresh()->unreadNotifications()->count());
-        $this->assertSame(0, $karyawan->fresh()->unreadNotifications()->count());
-        $this->assertStringContainsString('Backup tidak bisa direstore.', $viewer->fresh()->unreadNotifications()->first()->data['body']);
-    }
 
     public function test_safety_stock_conflict_notifies_holders_of_resolve_conflict_permission(): void
     {

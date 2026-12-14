@@ -101,11 +101,11 @@ const LAUNCHER: LauncherDef[] = [
   },
   { key: 'helpdesk', category: 'admin', label: 'Guide', icon: BookOpen, color: 'from-cyan-500 to-teal-600', description: 'Panduan: arti status, istilah dan alur kerja', targets: ['Panduan'] },
   {
-    key: 'settings', category: 'admin', label: 'Settings', icon: Settings, color: 'from-gray-500 to-gray-700', description: 'Pengguna, role & hak akses, data pekerja, log aktivitas, sync Accurate',
+    key: 'settings', category: 'admin', label: 'Settings', icon: Settings, color: 'from-gray-500 to-gray-700', description: 'Pengguna, role & hak akses, data pekerja, log aktivitas',
     targets: ['Pengaturan', 'Pekerja', 'Log Aktivitas'],
     menus: [
       { label: 'Users & Access', pages: ['Users', 'Roles & Permissions', 'Pekerja'] },
-      { label: 'Logs', pages: ['User Log', 'Accurate Sync'] },
+      { label: 'Logs', pages: ['User Log'] },
       { label: 'System', pages: ['Update Alert', 'Auto Refresh'] },
     ],
   },

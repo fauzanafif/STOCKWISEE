@@ -175,11 +175,10 @@ export const NAV: NavGroup[] = [
     label: 'SISTEM', tone: 'bg-teal-100 text-teal-700',
     items: [
       {
-        to: '/activity/users', label: 'Log Aktivitas', icon: History, keywords: 'log aktivitas activity audit riwayat sync accurate integrasi', selfPermissions: ['audit_log.view'],
-        permissions: ['audit_log.view', 'sync.accurate.view'],
+        to: '/activity/users', label: 'Log Aktivitas', icon: History, keywords: 'log aktivitas activity audit riwayat', selfPermissions: ['audit_log.view'],
+        permissions: ['audit_log.view'],
         children: [
             { to: '/activity/users', label: 'User Log', keywords: 'log user aktivitas login logout halaman transaksi edit hapus audit jejak', permissions: ['audit_log.view'] },
-            { to: '/sync/history', label: 'Accurate Sync', keywords: 'sync audit log', permissions: ['sync.accurate.view'] },
         ],
       },
       {
@@ -220,7 +219,6 @@ const EXTRA: { prefix: string; parent: string; label: string }[] = [
   { prefix: '/dashboards/', parent: '/dashboards', label: 'Dashboard' },
   { prefix: '/stock-card/project', parent: '/stock-card', label: 'Project' },
   { prefix: '/safety-stocks', parent: '/inventory/analysis', label: 'Detail' },
-  { prefix: '/sync/', parent: '/sync/history', label: 'Detail' },
   { prefix: '/important-requests/baru', parent: '/important-requests/tugas', label: 'Create request' },
   { prefix: '/important-requests/', parent: '/important-requests/tugas', label: 'Detail' },
 ]

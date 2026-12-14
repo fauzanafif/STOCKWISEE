@@ -1,3 +1,6 @@
+> ⚠️ **Usang (2026-12-14):** VM ini sudah tidak ada. STOCKWISE di Google Cloud sekarang berjalan di **Cloud Run** —
+> lihat [`deploy/cloudrun/README.md`](../../deploy/cloudrun/README.md).
+
 # Deploy STOCKWISE ke Google Cloud (GitHub Actions)
 
 Setiap **push ke branch `main`** di GitHub otomatis dites, dibangun, dan dipasang ke server Google Cloud.

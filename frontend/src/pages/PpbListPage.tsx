@@ -212,7 +212,7 @@ export function PpbListPage() {
         rowKey={(r) => r.id}
         isLoading={isLoading}
         onRowClick={(r) => navigate(`/ppb/${r.id}`)}
-        emptyText={hasFilters ? 'No Purchase Request for this filter.' : 'No Purchase Request data yet; run Accurate Sync.'}
+        emptyText={hasFilters ? 'No Purchase Request for this filter.' : 'No Purchase Request yet.'}
       />
       <PpbFormModal open={formOpen} onClose={() => setFormOpen(false)} />
     </div>

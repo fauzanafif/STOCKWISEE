@@ -114,7 +114,7 @@ const SECTIONS: Section[] = [
       { term: 'Draft PO', text: 'A matrix of items (rows) and vendors (columns) with prices. Tick items; the vendor follows the Director pick automatically. One PO per vendor; items from several vendors become several POs.' },
       { term: 'Not Director Pick', text: 'Another vendor that has quoted may be selected in Draft PO. At approval that item gets a color block and the Not Director Pick tag with the original pick.' },
       { term: 'Price history', text: 'Click the Update date on a price to see the last 3 price updates from purchasing.' },
-      { term: 'Category prefix', text: 'The first three letters of the item code. Items with that prefix go into their main category automatically at Accurate sync.' },
+      { term: 'Category prefix', text: 'The first three letters of the item code. Items with that prefix go into their main category automatically.' },
       { term: 'Important Request Deadline', text: 'Automatic from priority (Low 3 days, Medium 2, High 1, Urgent today) and can be changed.' },
       { term: 'Form Links & QR', text: 'Scan the QR with a phone camera to open the form; post it at the warehouse or send it to a WhatsApp group. If a link leaks, delete it and create a new one.' },
       { term: 'Stock Card Link', text: 'Delete a link to revoke its access. Links only open from a network that reaches the STOCKWISE server.' },
@@ -186,7 +186,7 @@ const SECTIONS: Section[] = [
     id: 'accurate', title: 'Accurate Data',
     items: [
       { term: 'Read-only', text: 'Delivery Order, Purchase Request, PO, Receipt and Physical Inventory from Accurate are not changed in STOCKWISE; POs from Accurate do not go through the internal approve / send / cancel flow.' },
-      { term: 'Accurate data', text: 'An archive: the Accurate sync was removed, so it is no longer updated. The history of past syncs is in the Accurate Sync menu.' },
+      { term: 'Accurate data', text: 'An archive: the Accurate sync was removed, so it is no longer updated.' },
       { term: 'Edit Delivery Order', text: 'Only the type (manual Delivery Order), project name, issued by and description can be changed; other fields follow Accurate.' },
       { term: 'Qty before / after', text: 'Accurate stock opname: stock in Accurate before the adjustment / physical count result.' },
       { term: 'Opening balance', text: 'Opening inventory balance (31/12/2024).' },

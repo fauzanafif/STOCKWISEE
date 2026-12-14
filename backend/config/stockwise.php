@@ -59,17 +59,6 @@ return [
     ],
 
 
-    /*
-    | Accurate sync (AccurateSyncService)
-    | - sync_run_inline: process a sync inside the web request (old behaviour,
-    |   freezes `php artisan serve` for everyone) instead of a background process.
-    | - sync_seed_opening_balance: create an OPENING_BALANCE from Accurate's qty
-    |   for every item that has no inventory row yet. Mass change to stock
-    |   figures — enable deliberately.
-    */
-    'sync_run_inline' => (bool) env('STOCKWISE_SYNC_RUN_INLINE', false),
-    'sync_seed_opening_balance' => (bool) env('STOCKWISE_SYNC_SEED_OPENING_BALANCE', false),
-
     // the address shared links start with (request form, Cek Permintaan); empty = the server's LAN address
     'share_url' => env('STOCKWISE_SHARE_URL', ''),
 
@@ -82,19 +71,10 @@ return [
     // Goods STOCKWISE itself issues (Request Barang handed out) and receives (manual RI) change the stock
     // on top of Accurate's qty — counted from this moment (UTC, as stored: 10:00 WIB, when the Request Barang
     // fulfilment went live), so manual RI made before it never move stock. See App\Services\Inventory\StockwiseNet.
-    // Accurate-only mode: transactions are made in Accurate only, STOCKWISE reads them. At the end of every
-    // sync whatever was made in STOCKWISE is removed (App\Services\Accurate\StockwisePurge) — Kartu Stock,
-    // the tracking modules and the settings stay.
-    'accurate_only' => (bool) env('STOCKWISE_ACCURATE_ONLY', true),
-    // ...but only by the night sync: a sync started in this window (WIB) removes it, the day's syncs keep it
-    'accurate_only_purge_window' => env('STOCKWISE_PURGE_WINDOW', '18:00-06:00'),
-    'accurate_only_purge_timezone' => 'Asia/Jakarta',
-
     'stockwise_ledger_since' => env('STOCKWISE_LEDGER_SINCE', '2026-10-23 03:00:00'),
 
     /*
     | Lifetime of a human login token (hours). 0 = never expires (not recommended).
-    | The Sync Agent's own token (stockwise:agent-token) is not affected.
     */
     'login_token_ttl_hours' => (int) env('STOCKWISE_LOGIN_TOKEN_TTL_HOURS', 12),
 

@@ -61,7 +61,6 @@ use App\Http\Controllers\Api\StockCardProjectController;
 use App\Http\Controllers\Api\StockCardShareLinkController;
 use App\Http\Controllers\Api\StockOpnameController;
 use App\Http\Controllers\Api\StockOpnameWorkflowController;
-use App\Http\Controllers\Api\SyncController;
 use App\Http\Controllers\Api\Tracking;
 use App\Http\Controllers\Api\UomController;
 use App\Http\Controllers\Api\UpdateAlertController;
@@ -302,13 +301,8 @@ Route::middleware('auth:sanctum')->group(function (): void {
     Route::post('/safety-stocks/{safetyStock}/resolve-conflict', [SafetyStockController::class, 'resolveConflict'])
         ->middleware('permission:item.safety_stock.resolve_conflict')->name('api.safety-stocks.resolve-conflict');
 
-    Route::middleware('permission:sync.accurate.view')->group(function () {
-        Route::get('/sync/status', [SyncController::class, 'status'])->name('api.sync.status');
-        Route::get('/sync/history', [SyncController::class, 'history'])->name('api.sync.history');
-        Route::get('/sync/history/{syncBatch}', [SyncController::class, 'show'])->name('api.sync.history.show');
-    });
-    // No sync can be started any more: the Accurate agent (server 192.168.2.41) was removed 2026-11-28.
-    // The history above stays as an archive.
+    // The Accurate sync was removed (agent 2026-11-28, sync history page 2026-12-14); the accurate_* data
+    // and the sync_batches / sync_logs tables stay in the database as an archive.
 
     Route::middleware('permission:inventory.view')->group(function () {
         Route::get('/inventory', [InventoryController::class, 'index'])->name('api.inventory.index');
@@ -431,7 +425,7 @@ Route::middleware('auth:sanctum')->group(function (): void {
     |--------------------------------------------------------------------------
     | NPBG — Accurate ARINV/ARINVDET mirror (read-mostly; only a few
     | Stockwise-owned fields are editable). Populated by "Sync Accurate"
-    | (see the sync.accurate routes above), never created manually.
+    | (the sync was removed; these are the archived Accurate documents), never created manually.
     |--------------------------------------------------------------------------
     */
     Route::get('/npbg', [NpbgController::class, 'index'])

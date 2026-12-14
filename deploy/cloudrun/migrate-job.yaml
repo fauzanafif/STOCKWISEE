@@ -1,0 +1,37 @@
+# Cloud Run job "stockwise-migrate" — runs the pending migrations with the image that is about to go live.
+# Apply: gcloud run jobs replace deploy/cloudrun/migrate-job.yaml --region=asia-southeast2
+# CI updates its image and runs it only when the commit message has [migrate] (see .github/workflows).
+apiVersion: run.googleapis.com/v1
+kind: Job
+metadata:
+  name: stockwise-migrate
+  labels:
+    cloud.googleapis.com/location: asia-southeast2
+spec:
+  template:
+    metadata:
+      annotations:
+        run.googleapis.com/execution-environment: gen2
+        run.googleapis.com/cloudsql-instances: stockwise-production-2027:asia-southeast2:stockwise-db
+    spec:
+      taskCount: 1
+      template:
+        spec:
+          serviceAccountName: stockwise-run@stockwise-production-2027.iam.gserviceaccount.com
+          maxRetries: 0
+          timeoutSeconds: 1800
+          containers:
+            - image: asia-southeast2-docker.pkg.dev/stockwise-production-2027/stockwise/app:first
+              args: ['php', 'artisan', 'migrate', '--force']
+              resources:
+                limits: { cpu: '1', memory: 1Gi }
+              env:
+                - { name: DB_CONNECTION, value: pgsql }
+                - { name: DB_HOST, value: /cloudsql/stockwise-production-2027:asia-southeast2:stockwise-db }
+                - { name: DB_PORT, value: '5432' }
+                - { name: DB_DATABASE, value: stockwise }
+                - { name: DB_USERNAME, value: stockwise }
+                - name: APP_KEY
+                  valueFrom: { secretKeyRef: { name: stockwise-app-key, key: latest } }
+                - name: DB_PASSWORD
+                  valueFrom: { secretKeyRef: { name: stockwise-db-password, key: latest } }

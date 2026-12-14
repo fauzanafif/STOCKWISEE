@@ -41,7 +41,6 @@ import { PpbDetailPage } from '@/pages/PpbDetailPage'
 import { PpbListPage } from '@/pages/PpbListPage'
 import { RiDetailPage } from '@/pages/RiDetailPage'
 import { RiListPage } from '@/pages/RiListPage'
-import { SyncPage } from '@/pages/SyncPage'
 import { UserLogPage } from '@/pages/UserLogPage'
 import { BorrowPage } from '@/pages/tracking/BorrowPage'
 import { LendPage } from '@/pages/tracking/LendPage'
@@ -416,15 +415,6 @@ export const router = createBrowserRouter([
           {
             element: <RequirePermission permission="audit_log.view" />,
             children: [{ path: '/activity/users', element: <UserLogPage /> }],
-          },
-          {
-            element: <RequirePermission permission="sync.accurate.view" />,
-            children: [
-              // Log Agen merged into this same page (as a tab); old links / bookmarks still land there
-              { path: '/sync/accurate', element: <Navigate to="/sync/history" replace /> },
-              { path: '/sync/agent-log', element: <Navigate to="/sync/history" replace /> },
-              { path: '/sync/history', element: <SyncPage /> },
-            ],
           },
           {
             element: <RequirePermission permission="user.view" />,

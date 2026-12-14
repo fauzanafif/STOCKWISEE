@@ -34,9 +34,9 @@ class RoleManagementTest extends TestCase
         Sanctum::actingAs($this->superAdmin());
 
         $role = $this->postJson('/api/roles', [
-            'name' => 'Viewer Sync', 'description' => 'hanya lihat sync', 'permissions' => ['sync.accurate.view'],
+            'name' => 'Viewer Log', 'description' => 'hanya lihat audit log', 'permissions' => ['audit_log.view'],
         ])->assertCreated()
-            ->assertJsonPath('data.slug', 'viewer_sync')
+            ->assertJsonPath('data.slug', 'viewer_log')
             ->assertJsonPath('data.is_system', false)
             ->json('data');
 
@@ -44,12 +44,12 @@ class RoleManagementTest extends TestCase
         $u = User::factory()->create(['is_active' => true]);
         $u->roles()->attach($role['id']);
         Sanctum::actingAs($u);
-        $this->getJson('/api/sync/history')->assertOk();
+        $this->getJson('/api/activity-logs')->assertOk();
         $this->getJson('/api/users')->assertForbidden();
 
         Sanctum::actingAs($this->superAdmin());
-        $this->putJson("/api/roles/{$role['id']}", ['name' => 'Viewer Sync 2', 'permissions' => ['sync.accurate.view', 'user.view']])
-            ->assertOk()->assertJsonPath('data.name', 'Viewer Sync 2')
+        $this->putJson("/api/roles/{$role['id']}", ['name' => 'Viewer Log 2', 'permissions' => ['audit_log.view', 'user.view']])
+            ->assertOk()->assertJsonPath('data.name', 'Viewer Log 2')
             ->assertJsonCount(2, 'data.permissions');
 
         // in use -> cannot delete

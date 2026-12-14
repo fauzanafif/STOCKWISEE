@@ -36,6 +36,8 @@ class TokenScopeTest extends TestCase
         $agent = $user->createToken('sync-agent', ['agent:sync'])->plainTextToken;
         $this->withToken($agent)->postJson('/api/agent/sync/sessions')->assertNotFound();
         $this->withToken($this->loginToken('karyawan'))->postJson('/api/sync/accurate')->assertNotFound();
+        // and the sync history page went too (2026-12-14)
+        $this->withToken($this->loginToken('super_admin'))->getJson('/api/sync/history')->assertNotFound();
     }
 
     public function test_human_login_token_still_works_for_the_app(): void
@@ -43,7 +45,7 @@ class TokenScopeTest extends TestCase
         $token = $this->loginToken('admin_gudang');
 
         $this->withToken($token)->getJson('/api/me')->assertOk();
-        $this->withToken($token)->getJson('/api/sync/history')->assertOk();
+        $this->withToken($token)->getJson('/api/items')->assertOk();
     }
 
     public function test_human_login_token_expires(): void

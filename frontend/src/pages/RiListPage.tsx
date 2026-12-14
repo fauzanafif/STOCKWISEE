@@ -224,7 +224,7 @@ export function RiListPage() {
         rowKey={(r) => r.id}
         isLoading={isLoading}
         onRowClick={(r) => navigate(`/ri/${r.id}`)}
-        emptyText={hasFilters ? 'No Receipt for this filter.' : 'No Receipt data yet; run Accurate Sync.'}
+        emptyText={hasFilters ? 'No Receipt for this filter.' : 'No Receipt yet.'}
       />
 
       <RiFormModal open={formOpen} onClose={() => setFormOpen(false)} />

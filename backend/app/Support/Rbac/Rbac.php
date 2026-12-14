@@ -17,7 +17,7 @@ final class Rbac
     public const ROLES = [
         'super_admin' => ['Super Admin', "Akses penuh ke semua fitur
 Kelola user, role & hak akses
-Pengaturan, sync Accurate & audit log"],
+Pengaturan & audit log"],
         'direktur' => ['Direktur', "Approval akhir: Request Barang, PPB, NPBG & PO
 Dashboard executive & semua laporan
 Keputusan akhir klarifikasi NPBG
@@ -249,19 +249,11 @@ Dapat notifikasi saat barang siap diambil"],
             'settings.view' => 'Lihat settings',
             'settings.update' => 'Ubah settings',
         ],
-        'accurate_sync' => [
-            'sync.accurate.view' => 'Lihat status & riwayat sync Accurate',
-            'sync.accurate.trigger' => 'Jalankan sync Accurate',
-        ],
         'important_request' => [
             'important_request.access' => 'Important Request: lihat & kerjakan tugas yang ditugaskan, berdiskusi',
             'important_request.create' => 'Important Request: buat & tugaskan instruksi, review hasil',
             'important_request.view_all' => 'Important Request: pantau semua request (admin)',
             'important_request.analytics' => 'Important Request: analitik (Tracking & Analytic)',
-        ],
-        'accurate_session' => [
-            'accurate.session.view' => 'Lihat PC yang sedang terhubung ke Accurate',
-            'accurate.session.terminate' => 'Putuskan koneksi PC ke Accurate secara manual',
         ],
     ];
 
@@ -290,7 +282,6 @@ Dapat notifikasi saat barang siap diambil"],
             'item.safety_stock.view', 'item.safety_stock.update', 'item.safety_stock.resolve_conflict',
             'item.lead_time.update', 'item.alias.view', 'item.alias.match',
             'inventory.view', 'inventory.view_analysis', 'inventory.transfer', 'stock_movement.view',
-            'sync.accurate.view', 'sync.accurate.trigger',
             'npbg.view', 'npbg.create', 'npbg.update',
             'item_request.create', 'item_request.view', 'item_request.process', 'item_request.handover',
             'npbg.verification.view', 'npbg.verification.manage', 'npbg.verification.respond',

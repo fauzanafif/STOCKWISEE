@@ -194,7 +194,7 @@ export function NpbgListPage() {
 
       <DataTable columns={shownColumns} rows={scrollRows} scrollMemoryKey="npbg"
         footer={scrollFooter} notes={{ entity: 'npbg' }} rowKey={(r) => r.id} isLoading={isLoading}
- emptyText="No Delivery Order data yet; run Accurate Sync." />
+ emptyText="No Delivery Order yet." />
 
     </div>
   )

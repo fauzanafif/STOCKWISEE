@@ -22,6 +22,8 @@ export default defineConfig({
     },
   },
   test: {
+    // dates in the tests are WIB, like the users; without this a UTC machine (GitHub Actions) shows other times
+    env: { TZ: 'Asia/Jakarta' },
     environment: 'jsdom',
     globals: true,
     setupFiles: ['./src/test/setup.ts'],

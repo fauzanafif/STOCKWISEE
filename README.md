@@ -6,7 +6,7 @@ Inventory Intelligence System untuk PT Surya Inti Gas — gudang, pembelian, pro
 |--------|-----|
 | [`backend/`](backend/) | REST API + penyaji web — Laravel 13 · PHP 8.4 · PostgreSQL 18 · Sanctum |
 | [`frontend/`](frontend/) | SPA — React 19 · Vite · TypeScript · Tailwind · shadcn/ui · TanStack Query |
-| [`deploy/gcp/`](deploy/gcp/) | Skrip server Google Cloud (`stockwise-release`, `stockwise-gate`, `provision.sh`, `install-app.sh`) |
+| [`deploy/cloudrun/`](deploy/cloudrun/) | Google Cloud Run: service / job, konfigurasi container ([`Dockerfile`](Dockerfile) di root) |
 | [`docs/`](docs/) | ERD, status flow, RBAC, API spec, calculation engine, modul, laporan per phase, deployment |
 
 ## Alur sistem
@@ -70,12 +70,17 @@ Detail hak akses: [`docs/roles-permissions.md`](docs/roles-permissions.md) dan `
 
 ## Server
 
-| | Lokal (kantor) | Google Cloud |
+| | Lokal (kantor) | Google Cloud Run |
 |---|---|---|
-| Alamat | `http://10.10.20.14:8001` | `http://34.50.121.183` (VM `stockwise`, project `stockwise-516307`) |
-| Web | `php artisan serve --port=8001` dari `backend/` (`start-server.bat`) | Nginx + PHP-FPM 8.4, release di `/var/www/stockwise` |
-| Database | PostgreSQL 18 `stockwise` (service `postgresql-x64-18`, port 5432) | PostgreSQL 18 lokal di VM, backup harian 02:00 |
-| Deploy | lihat di bawah | push ke `main` → GitHub Actions ([`docs/deployment/`](docs/deployment/README.md)) |
+| Alamat | `http://10.10.20.14:8001` | https://stockwise-1031870546421.asia-southeast2.run.app (project `stockwise-production-2027`) |
+| Web | `php artisan serve --port=8001` dari `backend/` (`start-server.bat`) | container ([`Dockerfile`](Dockerfile)): Apache + PHP 8.4 + Chromium |
+| Database | PostgreSQL 18 `stockwise` (service `postgresql-x64-18`, port 5432) | Cloud SQL `stockwise-db` (PostgreSQL 18), backup harian 02:00 WIB |
+| File upload | `backend/storage/app` | bucket `stockwise-production-2027-files` |
+| Deploy | lihat di bawah | push ke `main` → GitHub Actions → Cloud Run ([`deploy/cloudrun/`](deploy/cloudrun/README.md)) |
+
+Cloud Run dibangun 2026-12-14 dengan salinan data PC kantor hari itu. Sampai semua pengguna pindah, PC kantor tetap
+server utama — sebelum pindah, salin ulang datanya (lihat [`deploy/cloudrun/README.md`](deploy/cloudrun/README.md)).
+VM lama (34.50.121.183) sudah tidak ada.
 
 PostgreSQL dipakai sejak 2026-11-30; database MySQL lama (Laragon) disimpan sebagai rollback —
 [`docs/postgresql-setup.md`](docs/postgresql-setup.md). Log: `backend/storage/logs/laravel.log`.
@@ -170,6 +175,6 @@ npm run e2e         # Playwright (butuh backend ter-seed, development saja)
 
 ## Git
 
-Branch: `main` (rilis — push otomatis dites dan dipasang ke Google Cloud), `development` (hanya dites),
-`feature/*`. Migration di server cloud hanya jalan bila pesan commit berisi `[migrate]`.
+Branch: `main` (rilis — push otomatis dites dan dipasang ke Cloud Run), `development` (hanya dites),
+`feature/*`. Migration di cloud hanya jalan bila pesan commit berisi `[migrate]`.
 Jangan `git push --force` tanpa diminta.

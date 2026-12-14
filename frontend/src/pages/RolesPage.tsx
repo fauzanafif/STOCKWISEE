@@ -39,8 +39,6 @@ const GROUP_LABEL: Record<string, string> = {
   disassembly: 'Disassembly',
   dashboard_report: 'Dashboard, reports & export',
   master_data: 'Master data',
-  accurate_sync: 'Sync Accurate',
-  accurate_session: 'Accurate Connection',
   user_management: 'Users & roles',
   system: 'System',
 }
