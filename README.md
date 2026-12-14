@@ -1,196 +1,175 @@
 # STOCKWISE
 
-Inventory Intelligence System untuk PT Surya Inti Gas — versi web produksi.
-
-Monorepo:
+Inventory Intelligence System untuk PT Surya Inti Gas — gudang, pembelian, produksi dan penjualan dalam satu web.
 
 | Folder | Isi |
 |--------|-----|
-| [`backend/`](backend/) | REST API — Laravel + PHP + MySQL + Sanctum |
-| [`frontend/`](frontend/) | SPA — React + Vite + TypeScript + Tailwind + shadcn/ui |
-| [`sync-service/`](sync-service/) | Sync Agent Accurate (Python) — salin database Accurate → staging → API STOCKWISE |
-| [`docs/`](docs/) | Analisis Excel, ERD, status flow, RBAC, API spec, calculation engine, test plan, laporan server |
+| [`backend/`](backend/) | REST API + penyaji web — Laravel 13 · PHP 8.4 · PostgreSQL 18 · Sanctum |
+| [`frontend/`](frontend/) | SPA — React 19 · Vite · TypeScript · Tailwind · shadcn/ui · TanStack Query |
+| [`deploy/gcp/`](deploy/gcp/) | Skrip server Google Cloud (`stockwise-release`, `stockwise-gate`, `provision.sh`, `install-app.sh`) |
+| [`docs/`](docs/) | ERD, status flow, RBAC, API spec, calculation engine, modul, laporan per phase, deployment |
 
-## Status pembangunan
+## Alur sistem
 
-| Phase | Status |
-|-------|--------|
-| 0 — Analysis (Excel mapping, ERD, desain) | ✅ `docs/` |
-| 1 — Project Setup (Laravel + React + MySQL + Sanctum, jalan lokal) | ✅ `docs/phase-1-report.md` |
-| 2 — Auth + RBAC (+ import divisi & karyawan dari Excel) | ✅ `docs/phase-2-report.md` |
-| 3 — Master Data + Inventory + Calculation Engine (+ import 8.957 barang dari Excel) | ✅ `docs/phase-3-report.md` |
-| 4 — Request (buat → review + cek fisik → reserve) | ✅ `docs/phase-4-report.md` |
-| 5 — NPBG + Pickup (stok turun saat pickup) | ✅ `docs/phase-5-report.md` |
-| 6 — Stock Opname (selisih → adjustment saat approve) | ✅ `docs/phase-6-report.md` |
-| 7 — PPB + Purchasing (PPB → PO → Receiving → stok naik saat confirm) | ✅ `docs/phase-7-report.md` |
-| 8 — Tracking (Lend/Borrow/STPP/Ban Luar/Maintenance/Manufaktur/Bekas) | ✅ `docs/phase-8-report.md` |
-| 9 — Dashboard per peran (KPI + chart) | ✅ `docs/phase-9-report.md` |
-| 10 — Laporan & Export (Excel / CSV / PDF) | ✅ `docs/phase-10-report.md` |
-| 11 — Excel Klasik (replika 9 file Excel lama, isi data live) | ✅ `docs/legacy-excel-export.md` |
-| 12 — Accurate Sync Foundation (Firebird → MySQL) | 🗑️ Sync Agent & server lama dihapus 2026-11-28 (riwayat sync tetap sebagai arsip) |
-| 13 — Deploy single-server (server lama) | 🗑️ diganti build lokal 10.10.20.14 |
-| 14 — Sync Agent: salin file GDB → staging → sync | 🗑️ dihapus 2026-11-28 |
-| 15 — Kelola Pengguna & Role, Ganti Password | ✅ |
+```text
+                 ┌─ stok cukup ─► Delivery Order ─► serah terima (stok −)
+Item Request ────┤
+(karyawan / SO / └─ stok kurang ─► Purchase Request ─► Orders ─► Purchase Information
+ MO)                               ─► Purchase Order ─► Receipt (stok +) ─► Return
 
-> `migrate:fresh --seed` menjalankan import Excel penuh (~2–3 menit). Untuk reset cepat tanpa import:
-> `php artisan migrate:fresh && php artisan db:seed --class=SiteSeeder && php artisan db:seed --class=RbacSeeder && php artisan db:seed --class=UserSeeder`
->
-> ⚠️ **Jangan pernah** menjalankan `migrate:fresh` / `db:seed` di server produksi — itu menghapus data.
-> `RbacSeeder` juga mengembalikan hak akses semua role bawaan ke default.
+Sales Quotation ─► Direktur ─► Sales Information (riwayat harga) ─► link ke customer
+                ─► cek PO customer ─► Sales Order ─► Item Request ─► Delivery Order ─► Delivered
 
-## Server lokal (10.10.20.14)
+BoM ─► Manufacturing Order ─► approval ─► bahan via Item Request ─► produksi
+    ─► hasil + sisa bahan via Receipt (sumber MO) ─► DONE        (Disassembly: alur yang sama)
 
-STOCKWISE berjalan di PC ini; tidak ada lagi Sync Agent Accurate (dihapus 2026-11-28, kodenya masih ada di riwayat git).
+Stock Opname (hitung ─► recount ─► approval ─► posting selisih) · Stock Adjustment (approval ─► posting)
+```
 
-| Komponen | Keterangan |
+Approval umum: **Manager → Direktur**. Semua perubahan stok lewat ledger dalam transaksi DB (lihat
+[`backend/CLAUDE.md`](backend/CLAUDE.md)). Status lengkap: [`docs/status-flow.md`](docs/status-flow.md).
+
+## Modul
+
+| Menu | Isi |
 |---|---|
-| **Web STOCKWISE** | `http://10.10.20.14:8001` — `php artisan serve --port=8001` dari `backend/` (dijalankan `start-server.bat` saat login) |
-| Database | MySQL (Laragon) `stockwise`, `127.0.0.1:3306` |
-| Data Accurate | arsip saja: tabel `accurate_*` dan riwayat sync tetap ada, tidak diperbarui lagi |
-| Log | `backend\storage\logs\laravel.log` |
+| **Dashboard** | Overview, To-Do, Analytics, Custom Dashboards |
+| **Tasks** | Important Request (tugas dari atasan), Approval (semua dokumen yang menunggu) |
+| **Item Request** | List Request, Delivery Order (dulu NPBG) |
+| **Purchase** | Draft / List Purchase Request, Orders, Purchase Order, Receipt, Purchase Information (harga vendor), Return |
+| **Manufacturing** | Manufacturing Order, Bills of Materials (BoM membuat N unit), Production History, Disassembly |
+| **Sales** | Quotations (SQ), Sales Orders, Sales Information |
+| **Inventaris** | Tracking (Lending, Borrow, STPP, Ban Luar, Maintenance, Manufaktur, Bekas), Analisis Safety Stock, Physical Inventory (opname), Stock Adjustment, Kartu Stok |
+| **Master Data** | Barang, Jasa, Liquid, Warehouses, Customers, Vendor, Pekerja, Kategori Barang, Data Quality, UOM |
+| **Sistem** | Log Aktivitas, Pengaturan (Users, Roles & Permissions, Update Alert, Auto Refresh), Panduan |
 
-### Deploy perubahan UI
+Catatan penting:
 
-Frontend produksi disajikan Laravel dari `backend/public` (index di-rename `app.html`):
+- **Sales Quotation**: header (Business Unit, Contact Person, Workshop, Pengirim, Terms & Condition, Referensi
+  RFQ, dokumen lain) + item tab Barang / Jasa / Liquid. Barang boleh **nama bebas** (admin gudang memilih item
+  sebenarnya di Item Request) atau dipilih dari master. **Simpan & Ajukan ke Direktur** langsung masuk Approval;
+  SQ yang disetujui tercatat di Sales Information sebagai riwayat penawaran ke customer.
+- **Harga**: role Gudang (`admin_gudang`) tidak pernah melihat harga — diputuskan di `App\Support\Prices`.
+- **Nomor dokumen**: `DOK/sumber/BULAN-ROMAWI/YY/URUT` (sejak 2026-11-27).
+- **Data Accurate** hanya arsip: tabel `accurate_*` dan riwayat sync tidak diperbarui lagi (Sync Agent dihapus
+  2026-11-28, kodenya ada di riwayat git).
+
+## Peran
+
+| Role | Tugas utama |
+|---|---|
+| Super Admin | Akses penuh, kelola user / role, pengaturan |
+| Direktur | Approval akhir (Request, PR, DO, PO, MO, SQ, Stock Adjustment), dashboard executive |
+| Manager | Approval tahap 1 |
+| Gudang (`admin_gudang`) | Master produk, stok, verifikasi & serah terima, Receipt, opname — **tanpa harga** |
+| Purchasing | Purchase Information, PO, vendor |
+| Sales | SQ, link ke customer, cek PO customer, Sales Order |
+| Karyawan | Buat Item Request & pantau statusnya |
+
+Detail hak akses: [`docs/roles-permissions.md`](docs/roles-permissions.md) dan `App\Support\Rbac\Rbac`.
+
+## Server
+
+| | Lokal (kantor) | Google Cloud |
+|---|---|---|
+| Alamat | `http://10.10.20.14:8001` | `http://34.50.121.183` (VM `stockwise`, project `stockwise-516307`) |
+| Web | `php artisan serve --port=8001` dari `backend/` (`start-server.bat`) | Nginx + PHP-FPM 8.4, release di `/var/www/stockwise` |
+| Database | PostgreSQL 18 `stockwise` (service `postgresql-x64-18`, port 5432) | PostgreSQL 18 lokal di VM, backup harian 02:00 |
+| Deploy | lihat di bawah | push ke `main` → GitHub Actions ([`docs/deployment/`](docs/deployment/README.md)) |
+
+PostgreSQL dipakai sejak 2026-11-30; database MySQL lama (Laragon) disimpan sebagai rollback —
+[`docs/postgresql-setup.md`](docs/postgresql-setup.md). Log: `backend/storage/logs/laravel.log`.
+
+### Deploy perubahan UI (server lokal)
+
+Frontend produksi disajikan Laravel dari `backend/public` (index di-rename `app.html`). Klik-ganda
+**`deploy.bat`**, atau:
 
 ```bash
 cd frontend
 npm run build                         # VITE_API_URL harus KOSONG (same-origin) di produksi
-# backup dulu backend/public/app.html ke D:\01.STOCKWISE\Backup\, lalu:
-cp -n dist/assets/* ../backend/public/assets/
+cp dist/assets/* ../backend/public/assets/
 cp dist/index.html ../backend/public/app.html
 ```
 
-`VITE_API_URL` dikosongkan supaya web bisa dibuka lewat alamat apa pun. Kalau diisi, isi **origin saja**
-(mis. `http://host:8001`), jangan diakhiri `/api` — semua path di kode sudah diawali `/api/`.
+Lalu refresh browser dengan **Ctrl+F5**. Kalau `VITE_API_URL` diisi, isi **origin saja** (mis. `http://host:8001`),
+jangan diakhiri `/api`.
 
-### Deploy perubahan backend
+### Deploy perubahan backend (server lokal)
 
-Web berjalan langsung dari folder `backend/`, jadi file PHP yang disimpan **langsung berlaku**. Selalu:
-uji dulu (test suite), cek sintaks (`php -l <file>`), dan cek `migrate:status` sebelum `php artisan migrate --force`
-(pastikan hanya migration baru yang tertunda).
+Web berjalan langsung dari `backend/`, jadi file PHP yang disimpan **langsung berlaku**. Selalu: jalankan test,
+cek sintaks (`php -l <file>`), dan cek `php artisan migrate:status` dulu. Jalankan migration **satu per satu**:
+
+```bash
+php artisan migrate --path=database/migrations/<file>.php --force
+```
+
+Jangan `php artisan migrate --force` tanpa `--path` — itu ikut menjalankan migration lain yang sengaja ditunda.
+
+> ⚠️ **Jangan pernah** menjalankan `migrate:fresh` / `db:wipe` / `db:seed` di server — itu menghapus data.
+> `RbacSeeder` juga mengembalikan hak akses semua role bawaan ke default.
 
 ### Keamanan
 
-- Semua akun hasil seeder memakai **password bawaan yang tertulis di source code** (`UserSeeder`).
-  **Wajib diganti** di produksi: login `superadmin` → **Ganti Password**, lalu **Pengaturan → Pengguna →
-  Reset password** untuk akun lain. Password bawaan ditolak oleh sistem untuk password baru.
-- Token login berlaku 12 jam (`STOCKWISE_LOGIN_TOKEN_TTL_HOURS`), hanya bisa dipakai untuk aplikasi —
-  endpoint Sync Agent hanya menerima token agent (`php artisan stockwise:agent-token`).
-- Kredensial (`backend/.env`, `sync-service/.env`) tidak pernah di-commit.
+- Akun hasil seeder memakai **password bawaan yang tertulis di source code** (`UserSeeder`) — **wajib diganti**
+  di produksi (**Ganti Password**, lalu **Pengaturan → Users → Reset password**). Password bawaan ditolak sebagai
+  password baru.
+- Token login berlaku 12 jam (`STOCKWISE_LOGIN_TOKEN_TTL_HOURS`).
+- `backend/.env` tidak pernah di-commit. Di server, `APP_DEBUG=false`.
 
-## Fitur administrasi
+## Setup development
 
-| Menu | Isi | Permission |
-|---|---|---|
-| **Pengaturan → Pengguna** | Tambah/ubah/nonaktifkan/hapus pengguna, atur role, reset password (sesi pengguna diakhiri) | `user.*` |
-| **Pengaturan → Role & Hak Akses** | Tambah/ubah/hapus role dan centang hak aksesnya (Super Admin terkunci) | `role.view`, `role.manage` |
-| Tombol **Ganti Password** (header) | Setiap pengguna mengganti password sendiri | login |
-| **Integrasi Accurate → Sync History** | Riwayat setiap sync + detail per data | `sync.accurate.view` |
-| **Integrasi Accurate → Log Agen** | Catatan langsung Sync Agent + tombol **Salin GDB ke Staging** / **Salin + Sync** | `sync.accurate.view`, `sync.accurate.trigger` |
-| **Integrasi Accurate → Accurate Online** | PC yang sedang terhubung ke Accurate (nama komputer, IP, MAC, sejak kapan) + putus koneksi manual | `accurate.session.view`, `accurate.session.terminate` |
-
-Aturan pengaman: hanya Super Admin yang bisa memberi/mengubah akses Super Admin; admin tidak bisa
-menonaktifkan/menghapus dirinya sendiri; pengguna yang sudah punya riwayat transaksi tidak bisa dihapus
-permanen (nonaktifkan saja). Accurate Online hanya membaca tabel koneksi jaringan Windows — tidak
-menyentuh Accurate/Firebird; memutus koneksi membuat pekerjaan yang *belum disimpan* di PC itu hilang,
-data yang sudah tersimpan tetap aman.
-
-## Accurate Sync
-
-```text
-D:\GUDANGSIG2025.GDB ──salin file (checksum)──► Staging\STAGING.GDB (Firebird 3050)
-        ──baca 20 tabel──► API /api/agent/sync ──► tabel accurate_* (MySQL)
-        ──proses latar belakang──► Barang, NPBG, STPP, PPB, PO, RI, Pengembalian Bekas, Stock Opname
-```
-
-- File database Accurate hanya **dibaca**; salinan yang tidak identik dengan sumber (Accurate sedang
-  menulis) otomatis ditolak dan dicoba ulang. Staging lama selalu disimpan (`STAGING_PREV.GDB`).
-- Pemrosesan berjalan di proses terpisah (`php artisan accurate:finish-batch`) — web tetap bisa dipakai
-  selama sync. Hanya satu sync berjalan dalam satu waktu.
-- Hasil: **Sync History** (per batch) dan **Log Agen** (per run, termasuk yang gagal sebelum sampai ke API).
-
-Detail operasional & jadwal: [`sync-service/README.md`](sync-service/README.md). Latar belakang keputusan
-dan hasil uji: `docs/sync-agent-security-report.md`, `docs/sync-architecture.md`,
-`docs/accurate-database-analysis.md`, `docs/accurate-stockwise-mapping.md`.
-
-## Setup lokal (development)
-
-Prasyarat: PHP 8.3+, Composer 2, Node 20+, MySQL 8.
-
-### Backend
+Prasyarat: PHP 8.4 (+ `bcmath`, `pgsql`, `gd`, `zip`, `intl`), Composer 2, Node 20+, PostgreSQL 18.
 
 ```bash
+# backend
 cd backend
 composer install
-cp .env.example .env
-php artisan key:generate
-# sesuaikan DB_* di .env (default: MySQL, db `stockwise`), lalu:
+cp .env.example .env && php artisan key:generate
+# isi DB_* di .env (pgsql, db `stockwise`), lalu:
 php artisan migrate --seed       # RBAC + akun dev + import master dari Excel (~2-3 menit)
 php artisan serve --port=8001    # http://127.0.0.1:8001
-```
 
-Import data Excel (folder default: root repo, atur `STOCKWISE_IMPORT_PATH` di `.env`):
-
-```bash
-php artisan stockwise:import --list      # importer yang tersedia
-php artisan stockwise:import             # jalankan semua (idempoten, aman diulang)
-php artisan stockwise:import departments # target tertentu
-```
-
-### Frontend
-
-```bash
+# frontend
 cd frontend
 npm install
-cp .env.example .env         # biarkan VITE_API_URL kosong → dev memakai proxy Vite
-npm run dev                   # http://127.0.0.1:5173
+cp .env.example .env             # biarkan VITE_API_URL kosong → dev memakai proxy Vite
+npm run dev                      # http://127.0.0.1:5173
 ```
 
-### Akun uji (development)
+`start-dev.bat` menjalankan backend + Vite sekaligus. Reset cepat tanpa import Excel:
+`php artisan migrate:fresh && php artisan db:seed --class=SiteSeeder && php artisan db:seed --class=RbacSeeder && php artisan db:seed --class=UserSeeder`
+(development saja).
 
-Dibuat oleh `backend/database/seeders/UserSeeder.php` (login pakai **username atau email**; password
-bawaan ada di seeder). Akun: `superadmin`, `admingudang`, `adminlapangan`, `purchasing`, `bos`,
-`kariawan`, `anakgudang1`, `anakgudang2`, `karyawanbpn`. **Di produksi password ini wajib diganti** (lihat
-bagian Keamanan).
+Akun uji (login pakai username atau email, password di `UserSeeder`): `superadmin`, `bos` (Direktur),
+`admingudang`, `adminlapangan`, `purchasing`, `kariawan`, `anakgudang1`, `anakgudang2`, `karyawanbpn`.
 
-### Testing
+## Testing
 
-**Backend** — SQLite in-memory, tidak butuh MySQL:
+**Backend** — PostgreSQL `stockwise_test` (lihat `backend/phpunit.xml`; password DB diambil dari environment):
 
 ```bash
 cd backend
-php artisan test                     # butuh dependency dev (composer install tanpa --no-dev)
-php artisan test --filter=Auth       # satu grup
+export DB_PASSWORD=...               # password role DB
+php artisan test                     # ±590 test
+php artisan test --filter=SalesQuotation
+composer test:mysql                  # suite yang sama di MySQL stockwise_test
 vendor/bin/pint --test               # cek format
 ```
-
-> Server produksi hanya memasang dependency produksi (tanpa PHPUnit). Untuk menguji di server, salin
-> `backend/` ke folder sementara, `composer install` di sana, dan jalankan PHPUnit dengan
-> `DB_CONNECTION=sqlite DB_DATABASE=:memory:` (+ `-d extension=pdo_sqlite`) — jangan install dev
-> dependency di folder produksi.
 
 **Frontend:**
 
 ```bash
 cd frontend
 npm run test        # Vitest
-npm run typecheck   # tsc -b
+npx tsc -p tsconfig.app.json --noEmit
 npm run lint        # oxlint
 npm run build       # tsc + vite build -> dist/
-```
-
-**Sync Agent:** lihat [`sync-service/README.md`](sync-service/README.md#test).
-
-**E2E (Playwright)** — butuh MySQL + backend ter-seed (development saja):
-
-```bash
-cd frontend && npx playwright install chromium
-cd backend && php artisan migrate:fresh --seed && php artisan serve --port=8001   # terminal 1
-cd frontend && npm run e2e                                                          # terminal 2
+npm run e2e         # Playwright (butuh backend ter-seed, development saja)
 ```
 
 ## Git
 
-Branch: `main` (rilis), `develop` (integrasi), `feature/*` (pengembangan).
+Branch: `main` (rilis — push otomatis dites dan dipasang ke Google Cloud), `development` (hanya dites),
+`feature/*`. Migration di server cloud hanya jalan bila pesan commit berisi `[migrate]`.
 Jangan `git push --force` tanpa diminta.
